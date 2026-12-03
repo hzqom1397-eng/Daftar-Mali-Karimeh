@@ -132,9 +132,15 @@ class MainActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val labels = arrayOf("حساب تأمین‌کنندگان", "فروش نسیه مشتریان", "گزارش‌ها")
-        val pages = arrayOf("suppliers", "credit", "reports")
-        AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which -> showPage(pages[which]) }.show()
+        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "فروش نسیه مشتریان", "گزارش‌ها")
+        AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which ->
+            when (which) {
+                0 -> capitalDialog()
+                1 -> showPage("suppliers")
+                2 -> showPage("credit")
+                3 -> showPage("reports")
+            }
+        }.show()
     }
 
     private fun showPage(which: String) {
@@ -270,7 +276,16 @@ class MainActivity : Activity() {
             val buy = input("قیمت خرید هر واحد به تومان", number = true)
             val sell = input("قیمت فروش هر واحد به تومان", number = true)
             panel.addView(text("قلم ${rows.size + 1} فاکتور", 15, GREEN, true))
-            listOf(name, unit, q, buy, sell).forEach { panel.addView(it) }
+            fun horizontal(vararg views: View) {
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                views.forEach { v -> line.addView(v, LinearLayout.LayoutParams(0, dp(50), 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+                panel.addView(line)
+            }
+            horizontal(name, unit)
+            horizontal(q, buy, sell)
+            q.hint = "مقدار"
+            buy.hint = "خرید/واحد"
+            sell.hint = "فروش/واحد"
             linesBox.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
             rows.add(LineUi(name, unit, q, buy, sell))
         }
@@ -481,8 +496,11 @@ class MainActivity : Activity() {
     private fun id() = System.currentTimeMillis() * 1000 + (0..999).random()
     private fun today() = Jalali.today().format()
     private fun qty(v: Double) = String.format(Locale("fa", "IR"), "%.3f", v).trimEnd('۰', '0').trimEnd('٫', '.')
-    private fun money(v: Long): String { val digits = String.format(Locale("fa", "IR"), "%,d", v); return "$digits (${numberToPersianWords(v)})" }
-    private fun moneyWithWords(v: Long) = "${money(v)} تومان"
+    private fun money(v: Long): String {
+        val digits = String.format(Locale("fa", "IR"), "%,d", v)
+        return "$digits تومان\nبه حروف: ${numberToPersianWords(v)} تومان"
+    }
+    private fun moneyWithWords(v: Long) = money(v)
     private fun numberToPersianWords(number: Long): String {
         if (number == 0L) return "صفر"
         if (number < 0L) return "منفی ${numberToPersianWords(-number)}"
@@ -511,7 +529,7 @@ object Jalali {
     data class Date(val year: Int, val month: Int, val day: Int) { fun format() = String.format(Locale.US, "%04d/%02d/%02d", year, month, day) }
     fun today(): Date { val c = java.util.Calendar.getInstance(); return fromGregorian(c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH)) }
     fun fromGregorian(gy: Int, gm: Int, gd: Int): Date {
-        val jdn = gregorianToJdn(gy, gm, gd); var jy = gy - 621
+        val jdn = gregorianToJdn(gy, gm, gd) - 1; var jy = gy - 621
         while (jalaliToJdn(jy + 1, 1, 1) <= jdn) jy++
         while (jalaliToJdn(jy, 1, 1) > jdn) jy--
         val doy = jdn - jalaliToJdn(jy, 1, 1)
