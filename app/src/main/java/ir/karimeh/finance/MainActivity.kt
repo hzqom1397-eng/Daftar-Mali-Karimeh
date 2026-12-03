@@ -166,7 +166,7 @@ class MainActivity : Activity() {
     private fun suppliersPage() {
         section("حساب تأمین‌کنندگان")
         action("＋ ثبت پرداخت به تأمین‌کننده") { supplierPaymentDialog() }
-        val grouped = suppliers.map { s -> s to supplierBalance(s.id) }.filter { it.second > 0 || purchases.any { p -> p.supplierId == s.first.id } }
+        val grouped = suppliers.map { s -> s to supplierBalance(s.id) }.filter { pair -> pair.second > 0 || purchases.any { p -> p.supplierId == pair.first.id } }
         if (grouped.isEmpty()) empty("هنوز تأمین‌کننده یا بدهی ثبت نشده است.")
         grouped.forEach { (s, balance) ->
             val detail = purchases.filter { it.supplierId == s.id }.sumOf { it.total }
