@@ -34,7 +34,7 @@ private data class Product(val id: Long, val name: String, val unit: String)
 private data class Purchase(
     val id: Long, val supplierId: Long, val supplierName: String,
     val productId: Long, val productName: String, val qty: Double,
-    val purchasePrice: Long, val salePrice: Long, val cashPaid: Long, val date: String
+    val purchasePrice: Long, val salePrice: Long, val cashPaid: Long, val date: String, val invoiceId: Long = 0L
 ) { val total: Long get() = (qty * purchasePrice).toLong(); val debt: Long get() = total - cashPaid }
 private data class SupplierPayment(val id: Long, val supplierId: Long, val amount: Long, val date: String, val note: String)
 private data class CreditSale(
@@ -113,15 +113,28 @@ class MainActivity : Activity() {
 
     private fun buildNav() {
         nav.removeAllViews()
-        val items = listOf("home" to "خانه", "purchase" to "خرید", "suppliers" to "تأمین‌کننده", "inventory" to "کالاها", "credit" to "فروش نسیه", "reports" to "گزارش")
+        val items = listOf("home" to "خانه", "purchase" to "خرید", "inventory" to "کالاها", "more" to "بیشتر")
         items.forEach { (key, title) ->
+            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports"))
             val b = TextView(this).apply {
-                text = title; gravity = Gravity.CENTER; textSize = 10.5f; setTextColor(if (page == key) GREEN else 0xFF777D78.toInt())
-                typeface = Typeface.create("sans-serif", if (page == key) Typeface.BOLD else Typeface.NORMAL)
-                setPadding(dp(2), dp(8), dp(2), dp(8)); setOnClickListener { showPage(key) }
+                text = title; gravity = Gravity.CENTER; textSize = 13f
+                setTextColor(if (selected) Color.WHITE else GREEN)
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                setPadding(dp(5), dp(9), dp(5), dp(9))
+                background = rounded(if (selected) GREEN else 0xFFF7F4EA.toInt(), 12, if (selected) GOLD else 0xFFE4DFD3.toInt())
+                setOnClickListener {
+                    if (key == "more") showMoreMenu() else showPage(key)
+                }
             }
-            nav.addView(b, LinearLayout.LayoutParams(0, -1, 1f))
+            val lp = LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) }
+            nav.addView(b, lp)
         }
+    }
+
+    private fun showMoreMenu() {
+        val labels = arrayOf("حساب تأمین‌کنندگان", "فروش نسیه مشتریان", "گزارش‌ها")
+        val pages = arrayOf("suppliers", "credit", "reports")
+        AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which -> showPage(pages[which]) }.show()
     }
 
     private fun showPage(which: String) {
@@ -137,18 +150,12 @@ class MainActivity : Activity() {
     }
 
     private fun homePage() {
-        val cash = cashBalance()
         section("خلاصه وضعیت مالی")
-        card("موجودی نقدی", moneyWithWords(cash), "موجودی واقعی صندوق و سرمایه قابل استفاده")
+        card("تاریخ امروز", today(), "تاریخ شمسی")
+        card("موجودی نقدی", moneyWithWords(cashBalance()), "موجودی واقعی صندوق و سرمایه قابل استفاده")
         card("بدهی تأمین‌کنندگان", moneyWithWords(totalSupplierDebt()), "مانده خریدهای تسویه‌نشده")
         card("طلب از مشتریان", moneyWithWords(totalReceivable()), "مانده فروش‌های نسیه")
-        card("ارزش خرید کالاها", money(purchases.sumOf { it.total }) + " تومان", "جمع مبلغ خریدهای ثبت‌شده")
-        section("عملیات اصلی")
-        action("＋ ثبت آورده") { capitalDialog() }
-        action("＋ ثبت خرید از تأمین‌کننده") { showPage("purchase") }
-        action("＋ فروش نسیه به مشتری") { showPage("credit") }
-        action("＋ ثبت تسویه تأمین‌کننده") { supplierPaymentDialog() }
-        action("＋ دریافت قسط مشتری") { customerPaymentDialog() }
+        card("تعداد کالاها", "${products.size} قلم", "مجموع موجودی: ${qty(products.sumOf { stockOf(it.id) })} واحد")
         smallNote("تمام مبالغ برنامه به تومان هستند. خرید نسیه نقدینگی را کاهش نمی‌دهد؛ فقط پرداخت واقعی از موجودی نقدی کم می‌شود.")
     }
 
@@ -158,8 +165,12 @@ class MainActivity : Activity() {
         action("＋ ثبت خرید جدید") { purchaseDialog() }
         section("آخرین خریدها")
         if (purchases.isEmpty()) empty("هنوز خریدی ثبت نشده است.")
-        purchases.sortedByDescending { it.id }.take(30).forEach { p ->
-            card("${p.productName} • ${p.supplierName}", "${qty(p.qty)} ${unitOf(p.productId)} | مبلغ ${money(p.total)} تومان", "نقدی: ${money(p.cashPaid)} | نسیه: ${money(p.debt)} | خرید هر واحد: ${money(p.purchasePrice)} | فروش هر واحد: ${money(p.salePrice)} | ${p.date}")
+        purchases.groupBy { it.invoiceId }.values.sortedByDescending { group -> group.maxOf { it.id } }.take(30).forEach { invoice ->
+            val first = invoice.first()
+            val total = invoice.sumOf { it.total }
+            val paid = invoice.sumOf { it.cashPaid }
+            val items = invoice.joinToString("\n") { "${it.productName}: ${qty(it.qty)} ${unitOf(it.productId)} × ${money(it.purchasePrice)} تومان" }
+            card("فاکتور خرید • ${first.supplierName}", "جمع کل: ${money(total)} تومان", "تاریخ: ${first.date}\nاقلام: ${invoice.size}\n$items\nپرداخت نقدی: ${money(paid)} تومان\nبدهی فاکتور: ${money(total - paid)} تومان")
         }
     }
 
@@ -232,51 +243,85 @@ class MainActivity : Activity() {
     }
 
     private fun capitalDialog() {
-        val box = formBox(); val amount = input("مبلغ آورده به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(amount); box.addView(note)
+        val box = formBox(); val date = input("تاریخ (شمسی)").apply { setText(today()) }; val amount = input("مبلغ آورده به تومان", number = true); val note = input("توضیحات (اختیاری)")
+        box.addView(date); box.addView(amount); box.addView(note)
         showForm("ثبت آورده", box) {
             val v = parseMoney(amount.text.toString())
             if (v <= 0) return@showForm invalid("مبلغ آورده باید بیشتر از صفر باشد")
-            capitals.add(Capital(id(), v, today(), note.text.toString())); saveData(); showPage("home"); toast("آورده ثبت شد")
+            capitals.add(Capital(id(), v, date.text.toString().trim(), note.text.toString())); saveData(); showPage("home"); toast("آورده ثبت شد")
         }
     }
 
     private fun purchaseDialog() {
+        data class LineUi(val name: EditText, val unit: Spinner, val qty: EditText, val buy: EditText, val sell: EditText)
         val box = formBox()
         val supplier = input("نام تأمین‌کننده")
-        val product = input("نام کالا")
-        val unit = Spinner(this).apply { adapter = adapter(listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")) }
-        val quantity = input("مقدار خرید (اعشاری مجاز)", decimal = true)
-        val buyPrice = input("قیمت خرید هر واحد به تومان", number = true)
-        val sellPrice = input("قیمت فروش هر واحد به تومان", number = true)
-        val cash = input("مبلغ پرداخت نقدی به تومان", number = true)
-        listOf(supplier, product, unit, quantity, buyPrice, sellPrice, cash).forEach { box.addView(it) }
-        showForm("ثبت خرید جدید", box) {
-            val sn = supplier.text.toString().trim(); val pn = product.text.toString().trim()
-            val q = parseDouble(quantity.text.toString()); val bp = parseMoney(buyPrice.text.toString()); val sp = parseMoney(sellPrice.text.toString()); val cp = parseMoney(cash.text.toString())
-            if (sn.isBlank() || pn.isBlank() || q <= 0 || bp <= 0 || sp <= 0) return@showForm invalid("نام تأمین‌کننده، کالا، مقدار و قیمت‌ها را درست وارد کنید")
-            val total = (q * bp).toLong()
-            if (cp < 0 || cp > total) return@showForm invalid("پرداخت نقدی نمی‌تواند بیشتر از مبلغ کل خرید باشد")
+        val date = input("تاریخ فاکتور (مثلاً ۱۴۰۵/۰۹/۱۲)").apply { setText(today()) }
+        val cash = input("مبلغ پرداخت نقدی کل فاکتور به تومان", number = true)
+        box.addView(supplier); box.addView(date); box.addView(cash)
+        val linesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(linesBox)
+        val rows = mutableListOf<LineUi>()
+        fun addLine() {
+            val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(Color.WHITE, 12, 0xFFE4DFD3.toInt()) }
+            val name = input("نام کالا")
+            val unit = Spinner(this).apply { adapter = adapter(listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")) }
+            val q = input("مقدار", decimal = true)
+            val buy = input("قیمت خرید هر واحد به تومان", number = true)
+            val sell = input("قیمت فروش هر واحد به تومان", number = true)
+            panel.addView(text("قلم ${rows.size + 1} فاکتور", 15, GREEN, true))
+            listOf(name, unit, q, buy, sell).forEach { panel.addView(it) }
+            linesBox.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            rows.add(LineUi(name, unit, q, buy, sell))
+        }
+        val add = TextView(this).apply { text = "＋ افزودن جنس دیگر به همین فاکتور"; textSize = 14f; gravity = Gravity.CENTER; setTextColor(GREEN); setPadding(dp(10), dp(13), dp(10), dp(13)); background = rounded(0xFFEAF1EC.toInt(), 12, GREEN); setOnClickListener { addLine() } }
+        box.addView(add)
+        addLine()
+        showForm("ثبت فاکتور خرید چندقلمی", box) {
+            val sn = supplier.text.toString().trim()
+            val invoiceDate = date.text.toString().trim()
+            if (sn.isBlank() || invoiceDate.isBlank()) return@showForm invalid("نام تأمین‌کننده و تاریخ فاکتور را وارد کنید")
+            if (rows.isEmpty()) return@showForm invalid("حداقل یک کالا به فاکتور اضافه کنید")
+            val parsed = rows.map { row ->
+                val n = row.name.text.toString().trim(); val q = parseDouble(row.qty.text.toString())
+                val bp = parseMoney(row.buy.text.toString()); val sp = parseMoney(row.sell.text.toString())
+                if (n.isBlank() || q <= 0 || bp <= 0 || sp <= 0) return@showForm invalid("نام، مقدار و قیمت خرید و فروش همه کالاها را کامل کنید")
+                Triple(row, n, (q * bp).toLong()) to Triple(q, bp, sp)
+            }
+            val total = parsed.sumOf { it.first.third }
+            val cp = parseMoney(cash.text.toString())
+            if (cp < 0 || cp > total) return@showForm invalid("پرداخت نقدی نباید از مبلغ کل فاکتور بیشتر باشد: ${money(total)} تومان")
             if (cp > cashBalance()) return@showForm invalid("نقدینگی کافی نیست. موجودی فعلی: ${money(cashBalance())} تومان")
             val s = suppliers.firstOrNull { it.name.equals(sn, true) } ?: Supplier(id(), sn).also { suppliers.add(it) }
-            val p = products.firstOrNull { it.name.equals(pn, true) } ?: Product(id(), pn, unit.selectedItem.toString()).also { products.add(it) }
-            purchases.add(Purchase(id(), s.id, s.name, p.id, p.name, q, bp, sp, cp, today()))
-            saveData(); showPage("purchase"); toast("خرید ثبت شد؛ بدهی ${money(total - cp)} تومان")
+            val invoiceId = id()
+            var remainingCash = cp
+            parsed.forEach { item ->
+                val row = item.first.first; val name = item.first.second; val values = item.second
+                val q = values.first; val bp = values.second; val sp = values.third
+                val lineTotal = item.first.third
+                val allocated = minOf(remainingCash, lineTotal)
+                remainingCash -= allocated
+                val unitName = row.unit.selectedItem.toString()
+                val product = products.firstOrNull { it.name.equals(name, true) } ?: Product(id(), name, unitName).also { products.add(it) }
+                purchases.add(Purchase(id(), s.id, s.name, product.id, product.name, q, bp, sp, allocated, invoiceDate, invoiceId))
+            }
+            saveData(); showPage("purchase")
+            toast("فاکتور ثبت شد؛ کل: ${money(total)} تومان، پرداخت: ${money(cp)} تومان، بدهی: ${money(total - cp)} تومان")
         }
     }
 
     private fun supplierPaymentDialog(prefill: String? = null) {
         if (suppliers.isEmpty()) return toast("ابتدا یک خرید و نام تأمین‌کننده ثبت کنید")
-        val box = formBox(); val names = suppliers.map { it.name }
+        val box = formBox(); val date = input("تاریخ پرداخت (شمسی)").apply { setText(today()) }; val names = suppliers.map { it.name }
         val spinner = Spinner(this).apply { adapter = adapter(names); if (prefill != null) setSelection(names.indexOf(prefill).coerceAtLeast(0)) }
         val amount = input("مبلغ پرداخت به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(spinner); box.addView(amount); box.addView(note)
+        box.addView(date); box.addView(spinner); box.addView(amount); box.addView(note)
         showForm("تسویه بدهی تأمین‌کننده", box) {
             val s = suppliers.firstOrNull { it.name == spinner.selectedItem.toString() } ?: return@showForm
             val v = parseMoney(amount.text.toString()); val balance = supplierBalance(s.id)
             if (v <= 0 || v > balance) return@showForm invalid("مبلغ باید بیشتر از صفر و حداکثر برابر مانده بدهی (${money(balance)}) باشد")
             if (v > cashBalance()) return@showForm invalid("نقدینگی کافی نیست. موجودی فعلی: ${money(cashBalance())} تومان")
-            supplierPayments.add(SupplierPayment(id(), s.id, v, today(), note.text.toString())); saveData(); showPage("suppliers"); toast("پرداخت ثبت شد")
+            supplierPayments.add(SupplierPayment(id(), s.id, v, date.text.toString().trim(), note.text.toString())); saveData(); showPage("suppliers"); toast("پرداخت ثبت شد")
         }
     }
 
@@ -292,17 +337,17 @@ class MainActivity : Activity() {
 
     private fun creditSaleDialog() {
         if (products.isEmpty()) return toast("ابتدا کالا را با ثبت خرید وارد موجودی کنید")
-        val box = formBox(); val customer = input("نام مشتری"); val choices = products.map { it.name }
+        val box = formBox(); val date = input("تاریخ فروش (شمسی)").apply { setText(today()) }; val customer = input("نام مشتری"); val choices = products.map { it.name }
         val productSpinner = Spinner(this).apply { adapter = adapter(choices) }
         val quantity = input("مقدار فروش نسیه", decimal = true); val price = input("قیمت فروش هر واحد به تومان", number = true); val paid = input("دریافت نقدی هنگام فروش (اختیاری)", number = true)
-        listOf(customer, productSpinner, quantity, price, paid).forEach { box.addView(it) }
+        listOf(date, customer, productSpinner, quantity, price, paid).forEach { box.addView(it) }
         showForm("ثبت فروش نسیه", box) {
             val cn = customer.text.toString().trim(); val p = products.firstOrNull { it.name == productSpinner.selectedItem.toString() } ?: return@showForm
             val q = parseDouble(quantity.text.toString()); val sp = parseMoney(price.text.toString()); val received = parseMoney(paid.text.toString())
             if (cn.isBlank() || q <= 0 || sp <= 0) return@showForm invalid("نام مشتری، مقدار و قیمت فروش را بررسی کنید")
             val stock = stockOf(p.id); if (q > stock) return@showForm invalid("موجودی کافی نیست. موجودی فعلی: ${qty(stock)} ${p.unit}")
             val total = (q * sp).toLong(); if (received < 0 || received > total) return@showForm invalid("دریافت اولیه از مبلغ فروش بیشتر است")
-            creditSales.add(CreditSale(id(), cn, p.id, p.name, q, sp, received, today())); saveData(); showPage("credit"); toast("فروش نسیه ثبت شد")
+            creditSales.add(CreditSale(id(), cn, p.id, p.name, q, sp, received, date.text.toString().trim())); saveData(); showPage("credit"); toast("فروش نسیه ثبت شد")
         }
     }
 
@@ -310,15 +355,16 @@ class MainActivity : Activity() {
         val eligible = creditSales.filter { saleBalance(it.id) > 0 }
         if (eligible.isEmpty()) return toast("طلب باز از مشتری وجود ندارد")
         val box = formBox()
+        val date = input("تاریخ دریافت (شمسی)").apply { setText(today()) }
         val labels = eligible.map { "${it.customer} • ${it.productName} • مانده ${money(saleBalance(it.id))}" }
         val spinner = Spinner(this).apply { adapter = adapter(labels); if (saleId != null) setSelection(eligible.indexOfFirst { it.id == saleId }.coerceAtLeast(0)) }
         val amount = input("مبلغ دریافتی به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(spinner); box.addView(amount); box.addView(note)
+        box.addView(date); box.addView(spinner); box.addView(amount); box.addView(note)
         showForm("دریافت از مشتری", box) {
             val sale = eligible.getOrNull(spinner.selectedItemPosition) ?: return@showForm
             val v = parseMoney(amount.text.toString()); val balance = saleBalance(sale.id)
             if (v <= 0 || v > balance) return@showForm invalid("مبلغ باید بیشتر از صفر و حداکثر برابر مانده طلب (${money(balance)}) باشد")
-            customerPayments.add(CustomerPayment(id(), sale.id, v, today(), note.text.toString())); saveData(); showPage("credit"); toast("دریافت مشتری ثبت شد")
+            customerPayments.add(CustomerPayment(id(), sale.id, v, date.text.toString().trim(), note.text.toString())); saveData(); showPage("credit"); toast("دریافت مشتری ثبت شد")
         }
     }
 
@@ -336,7 +382,7 @@ class MainActivity : Activity() {
         putArray("capitals", capitals) { JSONObject().put("id", it.id).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("suppliers", suppliers) { JSONObject().put("id", it.id).put("name", it.name) }
         putArray("products", products) { JSONObject().put("id", it.id).put("name", it.name).put("unit", it.unit) }
-        putArray("purchases", purchases) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("supplierName", it.supplierName).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("purchasePrice", it.purchasePrice).put("salePrice", it.salePrice).put("cashPaid", it.cashPaid).put("date", it.date) }
+        putArray("purchases", purchases) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("supplierName", it.supplierName).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("purchasePrice", it.purchasePrice).put("salePrice", it.salePrice).put("cashPaid", it.cashPaid).put("date", it.date).put("invoiceId", it.invoiceId) }
         putArray("supplierPayments", supplierPayments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
@@ -350,7 +396,7 @@ class MainActivity : Activity() {
             for (i in 0 until array("capitals").length()) { val o = array("capitals").getJSONObject(i); capitals.add(Capital(o.getLong("id"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
             for (i in 0 until array("suppliers").length()) { val o = array("suppliers").getJSONObject(i); suppliers.add(Supplier(o.getLong("id"), o.getString("name"))) }
             for (i in 0 until array("products").length()) { val o = array("products").getJSONObject(i); products.add(Product(o.getLong("id"), o.getString("name"), o.optString("unit", "کیلوگرم"))) }
-            for (i in 0 until array("purchases").length()) { val o = array("purchases").getJSONObject(i); purchases.add(Purchase(o.getLong("id"), o.getLong("supplierId"), o.getString("supplierName"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("purchasePrice"), o.getLong("salePrice"), o.getLong("cashPaid"), o.getString("date"))) }
+            for (i in 0 until array("purchases").length()) { val o = array("purchases").getJSONObject(i); purchases.add(Purchase(o.getLong("id"), o.getLong("supplierId"), o.getString("supplierName"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("purchasePrice"), o.getLong("salePrice"), o.getLong("cashPaid"), o.getString("date"), o.optLong("invoiceId", o.getLong("id")))) }
             for (i in 0 until array("supplierPayments").length()) { val o = array("supplierPayments").getJSONObject(i); supplierPayments.add(SupplierPayment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
@@ -385,7 +431,7 @@ class MainActivity : Activity() {
             val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber++).create()
             val page = pdf.startPage(info)
             val tv = TextView(this).apply {
-                text = chunk.joinToString("\n"); textSize = 11f; setTextColor(Color.BLACK); gravity = Gravity.RIGHT or Gravity.TOP
+                text = chunk.joinToString("\n"); textSize = 13f; setTextColor(Color.BLACK); gravity = Gravity.RIGHT or Gravity.TOP
                 textDirection = View.TEXT_DIRECTION_RTL; setPadding(0, 0, 0, 0); setLineSpacing(7f, 1.0f)
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             }
@@ -399,7 +445,7 @@ class MainActivity : Activity() {
     }
 
     private fun showForm(title: String, view: View, submit: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setView(view).setPositiveButton("ثبت", null).setNegativeButton("انصراف", null).create().also { dialog ->
+        AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { isFillViewport = true; addView(view) }).setPositiveButton("ثبت", null).setNegativeButton("انصراف", null).create().also { dialog ->
             dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { keepFormOpen = false; submit(); if (!keepFormOpen) dialog.dismiss() } }
             dialog.show()
         }
@@ -407,27 +453,27 @@ class MainActivity : Activity() {
     private fun invalid(message: String) { keepFormOpen = true; AlertDialog.Builder(this).setMessage(message).setPositiveButton("متوجه شدم", null).show() }
     private fun formBox() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
     private fun input(hintText: String, number: Boolean = false, decimal: Boolean = false): EditText = EditText(this).apply {
-        hint = hintText; textSize = 15f; setTextColor(INK); setHintTextColor(0xFF858B86.toInt()); gravity = Gravity.RIGHT
+        hint = hintText; textSize = 17f; setTextColor(INK); setHintTextColor(0xFF858B86.toInt()); gravity = Gravity.RIGHT
         inputType = when { decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; number -> InputType.TYPE_CLASS_NUMBER; else -> InputType.TYPE_CLASS_TEXT }
         layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) }
     }
     private fun adapter(values: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, values)
     private fun action(title: String, click: () -> Unit) {
         val b = TextView(this).apply {
-            text = title; gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
+            text = title; gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
             setPadding(dp(15), dp(13), dp(15), dp(13)); background = rounded(Color.WHITE, 15, 0xFFE4DFD3.toInt()); isClickable = true; setOnClickListener { click() }
         }
         content.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
     private fun card(title: String, value: String, detail: String = "") {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(15), dp(12), dp(15), dp(12)); background = rounded(Color.WHITE, 17, 0xFFE8E2D6.toInt()) }
-        box.addView(text(title, 14, 0xFF6F786F.toInt(), true)); box.addView(text(value, 17, GREEN, true))
-        if (detail.isNotBlank()) box.addView(text(detail, 12, 0xFF606960.toInt()))
+        box.addView(text(title, 16, 0xFF6F786F.toInt(), true)); box.addView(text(value, 19, GREEN, true))
+        if (detail.isNotBlank()) box.addView(text(detail, 14, 0xFF606960.toInt()))
         content.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
     }
-    private fun section(s: String) { content.addView(text(s, 18, GREEN, true).apply { setPadding(0, dp(8), 0, dp(8)) }) }
-    private fun smallNote(s: String) { content.addView(text(s, 12, 0xFF626B64.toInt()).apply { setPadding(dp(3), dp(5), dp(3), dp(9)) }) }
-    private fun empty(s: String) { content.addView(text(s, 13, 0xFF7B817C.toInt()).apply { setPadding(dp(4), dp(10), dp(4), dp(14)) }) }
+    private fun section(s: String) { content.addView(text(s, 20, GREEN, true).apply { setPadding(0, dp(8), 0, dp(8)) }) }
+    private fun smallNote(s: String) { content.addView(text(s, 14, 0xFF626B64.toInt()).apply { setPadding(dp(3), dp(5), dp(3), dp(9)) }) }
+    private fun empty(s: String) { content.addView(text(s, 15, 0xFF7B817C.toInt()).apply { setPadding(dp(4), dp(10), dp(4), dp(14)) }) }
     private fun text(s: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply { text = s; textSize = size.toFloat(); setTextColor(color); gravity = Gravity.RIGHT; typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL); layoutDirection = View.LAYOUT_DIRECTION_RTL }
     private fun rounded(color: Int, radius: Int, stroke: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), stroke) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -435,8 +481,8 @@ class MainActivity : Activity() {
     private fun id() = System.currentTimeMillis() * 1000 + (0..999).random()
     private fun today() = Jalali.today().format()
     private fun qty(v: Double) = String.format(Locale("fa", "IR"), "%.3f", v).trimEnd('۰', '0').trimEnd('٫', '.')
-    private fun money(v: Long) = String.format(Locale("fa", "IR"), "%,d", v)
-    private fun moneyWithWords(v: Long) = "${money(v)} تومان\nبه حروف: ${numberToPersianWords(v)} تومان"
+    private fun money(v: Long): String { val digits = String.format(Locale("fa", "IR"), "%,d", v); return "$digits (${numberToPersianWords(v)})" }
+    private fun moneyWithWords(v: Long) = "${money(v)} تومان"
     private fun numberToPersianWords(number: Long): String {
         if (number == 0L) return "صفر"
         if (number < 0L) return "منفی ${numberToPersianWords(-number)}"
