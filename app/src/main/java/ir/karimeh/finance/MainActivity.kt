@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private val createPdfRequest = 8821
     private var pendingPdfText = ""
     private var keepFormOpen = false
+    private var supplierGridView = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -194,21 +195,91 @@ class MainActivity : Activity() {
 
     private fun suppliersPage() {
         section("حساب تأمین‌کنندگان")
-        action("＋ ثبت پرداخت به تأمین‌کننده") { supplierPaymentDialog() }
-        val grouped = suppliers.map { s -> s to supplierBalance(s.id) }.filter { pair -> pair.second > 0 || purchases.any { p -> p.supplierId == pair.first.id } }
-        if (grouped.isEmpty()) empty("هنوز تأمین‌کننده یا بدهی ثبت نشده است.")
-        grouped.forEach { (s, balance) ->
-            val detail = purchases.filter { it.supplierId == s.id }.sumOf { it.total }
-            val paid = purchases.filter { it.supplierId == s.id }.sumOf { it.cashPaid } + supplierPayments.filter { it.supplierId == s.id }.sumOf { it.amount }
-            card(s.name, "مانده بدهی: ${money(balance)}", "موبایل: ${s.mobile.ifBlank { "ثبت نشده" }}\nشماره کارت: ${s.cardNumber.ifBlank { "ثبت نشده" }}\nجمع خرید: ${money(detail)} | جمع پرداخت: ${money(paid)}")
-            action("پرداخت به ${s.name}") { supplierPaymentDialog(s.name) }
+        action("＋ افزودن تأمین‌کننده جدید") { supplierDialog() }
+        action("＋ ثبت پرداخت / تسویه بدهی") { supplierPaymentDialog() }
+        val switchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(8)) }
+        fun viewChoice(label: String, grid: Boolean) {
+            val b = TextView(this).apply {
+                text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (supplierGridView == grid) Color.WHITE else GREEN)
+                background = rounded(if (supplierGridView == grid) GREEN else Color.WHITE, 10, GOLD)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                setOnClickListener { supplierGridView = grid; showPage("suppliers") }
+            }
+            switchRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        viewChoice("▦ چهارخانه‌ای", true); viewChoice("☰ فهرستی", false)
+        content.addView(switchRow)
+        section("فهرست تأمین‌کنندگان (${suppliers.size})")
+        if (suppliers.isEmpty()) empty("هنوز تأمین‌کننده‌ای ثبت نشده است. از گزینه افزودن تأمین‌کننده جدید شروع کن.")
+        if (supplierGridView) {
+            suppliers.chunked(2).forEach { pair ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+                pair.forEach { supplier ->
+                    val tile = supplierTile(supplier, true)
+                    row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(7)) })
+                }
+                if (pair.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                content.addView(row)
+            }
+        } else {
+            suppliers.forEach { supplier -> content.addView(supplierTile(supplier, false), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
         }
         section("پرداخت‌های ثبت‌شده")
         if (supplierPayments.isEmpty()) empty("پرداختی ثبت نشده است.")
         supplierPayments.sortedByDescending { it.id }.take(20).forEach { pay ->
-            val name = suppliers.firstOrNull { it.id == pay.supplierId }?.name ?: "تأمین‌کننده"
+            val name = suppliers.firstOrNull { it.id == pay.supplierId }?.name ?: "تأمین‌کننده حذف‌شده"
             card(name, "${money(pay.amount)} تومان", "${pay.date} ${pay.note}")
         }
+    }
+
+    private fun supplierTile(s: Supplier, compact: Boolean): LinearLayout {
+        val balance = supplierBalance(s.id)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(if (compact) 10 else 15), dp(10), dp(if (compact) 10 else 15), dp(10))
+            background = rounded(Color.WHITE, 15, 0xFFE4DFD3.toInt())
+        }
+        box.addView(text(s.name, if (compact) 17 else 19, GREEN, true))
+        box.addView(text("مانده بدهی: ${moneyDigits(balance)} تومان", if (compact) 15 else 17, INK, true))
+        if (!compact) box.addView(text("موبایل: ${s.mobile.ifBlank { "ثبت نشده" }}\nشماره کارت: ${s.cardNumber.ifBlank { "ثبت نشده" }}", 15, 0xFF606960.toInt()))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fun small(label: String, click: () -> Unit) {
+            val b = TextView(this).apply { text = label; gravity = Gravity.CENTER; textSize = if (compact) 13f else 14f; setTextColor(GREEN); setPadding(dp(5), dp(9), dp(5), dp(9)); background = rounded(CREAM, 8, 0xFFE4DFD3.toInt()); setOnClickListener { click() } }
+            actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(5), dp(2), 0) })
+        }
+        small("ویرایش") { supplierDialog(s) }
+        small("حذف") { deleteSupplier(s) }
+        small("تسویه") { supplierPaymentDialog(s.id) }
+        box.addView(actions)
+        return box
+    }
+
+    private fun supplierDialog(existing: Supplier? = null, afterSave: ((Supplier) -> Unit)? = null) {
+        val box = formBox()
+        val name = input("نام تأمین‌کننده").apply { setText(existing?.name.orEmpty()) }
+        val mobile = input("شماره موبایل", number = true).apply { setText(existing?.mobile.orEmpty()) }
+        val cardNo = input("شماره کارت", number = true).apply { setText(existing?.cardNumber.orEmpty()) }
+        box.addView(name); box.addView(mobile); box.addView(cardNo)
+        showForm(if (existing == null) "افزودن تأمین‌کننده" else "ویرایش تأمین‌کننده", box) {
+            val n = name.text.toString().trim()
+            if (n.isBlank()) return@showForm invalid("نام تأمین‌کننده را وارد کن")
+            if (suppliers.any { it.id != existing?.id && it.name.equals(n, true) }) return@showForm invalid("این تأمین‌کننده قبلاً ثبت شده است")
+            val saved = if (existing == null) Supplier(id(), n, mobile.text.toString().trim(), cardNo.text.toString().trim())
+                else existing.copy(name = n, mobile = mobile.text.toString().trim(), cardNumber = cardNo.text.toString().trim())
+            if (existing == null) suppliers.add(saved) else suppliers[suppliers.indexOfFirst { it.id == existing.id }] = saved
+            saveData()
+            if (afterSave != null) afterSave(saved) else showPage("suppliers")
+            toast(if (existing == null) "تأمین‌کننده اضافه شد" else "اطلاعات تأمین‌کننده ویرایش شد")
+        }
+    }
+
+    private fun deleteSupplier(s: Supplier) {
+        val hasHistory = purchases.any { it.supplierId == s.id } || supplierPayments.any { it.supplierId == s.id }
+        if (hasHistory) return toast("این تأمین‌کننده سابقه خرید یا پرداخت دارد؛ برای حفظ سوابق مالی امکان حذف آن نیست. می‌توانی اطلاعاتش را ویرایش کنی.")
+        AlertDialog.Builder(this).setTitle("حذف تأمین‌کننده")
+            .setMessage("آیا تأمین‌کننده «${s.name}» حذف شود؟")
+            .setNegativeButton("انصراف", null)
+            .setPositiveButton("حذف") { _, _ -> suppliers.removeAll { it.id == s.id }; saveData(); showPage("suppliers"); toast("تأمین‌کننده حذف شد") }.show()
     }
 
     private fun inventoryPage() {
@@ -363,15 +434,29 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun supplierPaymentDialog(prefill: String? = null) {
-        if (suppliers.isEmpty()) return toast("ابتدا یک خرید و نام تأمین‌کننده ثبت کنید")
-        val box = formBox(); val date = input("تاریخ پرداخت (شمسی)").apply { setText(today()) }; val names = suppliers.map { it.name }
-        val spinner = Spinner(this).apply { adapter = adapter(names); if (prefill != null) setSelection(names.indexOf(prefill).coerceAtLeast(0)) }
+    private fun supplierPaymentDialog(prefill: Long? = null) {
+        val box = formBox()
+        val date = input("تاریخ پرداخت (شمسی)").apply { setText(today()) }
+        val names = suppliers.map { it.name }
+        val spinner = Spinner(this).apply { adapter = adapter(if (names.isEmpty()) listOf("تأمین‌کننده‌ای ثبت نشده") else names) }
+        if (prefill != null) spinner.setSelection(suppliers.indexOfFirst { it.id == prefill }.coerceAtLeast(0))
+        val add = TextView(this).apply {
+            text = "＋ افزودن تأمین‌کننده جدید"; gravity = Gravity.CENTER; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
+            setPadding(dp(10), dp(12), dp(10), dp(12)); background = rounded(CREAM, 10, GOLD)
+            setOnClickListener {
+                supplierDialog(afterSave = { saved ->
+                    val updated = suppliers.map { it.name }
+                    spinner.adapter = adapter(updated)
+                    spinner.setSelection(suppliers.indexOfFirst { it.id == saved.id }.coerceAtLeast(0))
+                })
+            }
+        }
         val amount = input("مبلغ پرداخت به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(date); box.addView(spinner); box.addView(amount); addLiveWords(box, amount); box.addView(note)
+        box.addView(date); box.addView(spinner); box.addView(add); box.addView(amount); addLiveWords(box, amount); box.addView(note)
         showForm("تسویه بدهی تأمین‌کننده", box) {
-            val s = suppliers.firstOrNull { it.name == spinner.selectedItem.toString() } ?: return@showForm
+            val s = suppliers.getOrNull(spinner.selectedItemPosition) ?: return@showForm invalid("ابتدا تأمین‌کننده را اضافه و انتخاب کن")
             val v = parseMoney(amount.text.toString()); val balance = supplierBalance(s.id)
+            if (balance <= 0) return@showForm invalid("برای این تأمین‌کننده بدهی ثبت‌شده‌ای وجود ندارد. ابتدا خرید را به نام او ثبت کن.")
             if (v <= 0 || v > balance) return@showForm invalid("مبلغ باید بیشتر از صفر و حداکثر برابر مانده بدهی (${money(balance)}) باشد")
             if (v > cashBalance()) return@showForm invalid("نقدینگی کافی نیست. موجودی فعلی: ${money(cashBalance())} تومان")
             supplierPayments.add(SupplierPayment(id(), s.id, v, date.text.toString().trim(), note.text.toString())); saveData(); showPage("suppliers"); toast("پرداخت ثبت شد")
