@@ -161,21 +161,49 @@ class MainActivity : Activity() {
 
     private fun homePage() {
         section("خلاصه وضعیت مالی")
-        card("تاریخ امروز", today(), "تاریخ شمسی")
-        card("کل آورده ثبت‌شده", moneyWithWords(capitals.sumOf { it.amount }), "مجموع سرمایه‌ای که وارد فروشگاه کرده‌ای")
-        card("موجودی پول نقد", moneyWithWords(cashBalance()), "پولی که اکنون در اختیار فروشگاه است")
-        card("بدهی تأمین‌کنندگان", moneyWithWords(totalSupplierDebt()), "مانده خریدهای تسویه‌نشده")
-        card("طلب از مشتریان", moneyWithWords(totalReceivable()), "مانده فروش‌های نسیه")
-        card("تعداد کالاها", "${products.size} قلم", "مجموع موجودی: ${qty(products.sumOf { stockOf(it.id) })} واحد")
-        smallNote("تمام مبالغ برنامه به تومان هستند. خرید نسیه از آورده کم نمی‌شود و فقط به بدهی فروشنده اضافه می‌شود.")
+        val metrics = listOf(
+            Triple("کل آورده ثبت‌شده", moneyWithWords(capitals.sumOf { it.amount }), "سرمایه واردشده به فروشگاه"),
+            Triple("موجودی پول نقد", moneyWithWords(cashBalance()), "پول در دسترس فروشگاه"),
+            Triple("بدهی تأمین‌کنندگان", moneyWithWords(totalSupplierDebt()), "مانده خریدهای تسویه‌نشده"),
+            Triple("طلب از مشتریان", moneyWithWords(totalReceivable()), "مانده فروش‌های نسیه")
+        )
+        val grid = GridLayout(this).apply { columnCount = 2; rowCount = 2; useDefaultMargins = false; alignmentMode = GridLayout.ALIGN_MARGINS }
+        metrics.forEachIndexed { index, metric ->
+            val params = GridLayout.LayoutParams(GridLayout.spec(index / 2), GridLayout.spec(index % 2, 1f)).apply {
+                width = 0; height = -2; setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
+            grid.addView(homeMetricCard(metric.first, metric.second, metric.third), params)
+        }
+        content.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        smallNote("تعداد کالاها: ${products.size} قلم  |  مجموع موجودی: ${qty(products.sumOf { stockOf(it.id) })} واحد\nتمام مبالغ به تومان هستند.")
         section("موجودی کالاهای فروشگاه")
         if (products.isEmpty()) empty("با ثبت اولین خرید، کالاها در این قسمت نمایش داده می‌شوند.")
         products.forEach { p ->
             val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
             card(p.name, "${qty(stockOf(p.id))} ${p.unit}", if (last == null) "قیمت ثبت نشده" else "خرید: ${money(last.purchasePrice)} | فروش: ${money(last.salePrice)}")
-            action("کاهش موجودی ${p.name}") { stockAdjustmentDialog(p.id) }
+            val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun productButton(label: String, click: () -> Unit) {
+                val b = TextView(this).apply { text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN); setPadding(dp(8), dp(10), dp(8), dp(10)); background = rounded(Color.WHITE, 10, GOLD); setOnClickListener { click() } }
+                buttons.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), dp(8)) })
+            }
+            productButton("کاهش موجودی") { stockAdjustmentDialog(p.id) }
+            productButton("حذف کالا") { deleteProduct(p) }
+            content.addView(buttons)
         }
-        smallNote("برای دیدن سوابق و مدیریت کامل موجودی، از بخش بیشتر هم می‌توانی وارد فهرست کالاها شوی.")
+    }
+
+    private fun homeMetricCard(title: String, value: String, detail: String): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(9), dp(12), dp(9), dp(12))
+            minimumHeight = dp(126)
+            background = rounded(Color.WHITE, 15, 0xFFE8E2D6.toInt())
+        }
+        box.addView(text(title, 16, 0xFF6F786F.toInt(), true).apply { gravity = Gravity.CENTER })
+        box.addView(text(value, 17, GREEN, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(4)) })
+        box.addView(text(detail, 13, 0xFF606960.toInt()).apply { gravity = Gravity.CENTER })
+        return box
     }
 
     private fun purchasePage() {
@@ -290,6 +318,7 @@ class MainActivity : Activity() {
             val stock = stockOf(p.id)
             val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
             card(p.name, "موجودی: ${qty(stock)} ${p.unit}", if (last == null) "هنوز خریدی ثبت نشده" else "آخرین خرید: ${money(last.purchasePrice)} | قیمت فروش: ${money(last.salePrice)} تومان")
+            action("حذف کالا ${p.name}") { deleteProduct(p) }
             val history = purchases.filter { it.productId == p.id }.sortedByDescending { it.id }
             if (history.isNotEmpty()) {
                 val historyText = history.take(8).joinToString("\n") { "${it.date}: خرید ${money(it.purchasePrice)} / فروش ${money(it.salePrice)} تومان" }
@@ -355,8 +384,12 @@ class MainActivity : Activity() {
         val totalWords = text("به حروف: صفر تومان", 16, INK, true)
         box.addView(totalLabel); box.addView(totalWords)
         val cash = input("مبلغی که نقداً پرداخت می‌کنی", number = true)
-        val cashWords = text("به حروف: صفر تومان", 15, INK)
-        box.addView(cash); box.addView(cashWords)
+        val cashWords = text("به حروف: صفر تومان", 16, GREEN, true).apply {
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            background = rounded(0xFFEAF1EC.toInt(), 9, 0xFFD5E2D9.toInt())
+        }
+        // نمایش حروف بالای کادر مبلغ تا با باز شدن صفحه‌کلید پنهان نشود.
+        box.addView(cashWords); box.addView(cash)
         val rows = mutableListOf<LineUi>()
         fun refreshInvoiceTotal() {
             val total = rows.sumOf { (parseDouble(it.qty.text.toString()) * parseMoney(it.buy.text.toString())).toLong() }
@@ -471,6 +504,26 @@ class MainActivity : Activity() {
             if (products.any { it.name.equals(n, true) }) return@showForm invalid("این کالا قبلاً ثبت شده است")
             products.add(Product(id(), n, unit.selectedItem.toString())); saveData(); showPage("inventory"); toast("کالا اضافه شد")
         }
+    }
+
+    private fun deleteProduct(product: Product) {
+        val hasHistory = purchases.any { it.productId == product.id } ||
+            creditSales.any { it.productId == product.id } ||
+            stockAdjustments.any { it.productId == product.id }
+        val message = if (hasHistory) {
+            "کالای «${product.name}» از فهرست موجودی حذف می‌شود، اما سوابق خرید، فروش و تغییرات موجودی آن برای حفظ گزارش‌های مالی باقی می‌ماند. ادامه می‌دهی؟"
+        } else {
+            "کالای «${product.name}» حذف شود؟"
+        }
+        AlertDialog.Builder(this).setTitle("حذف کالا")
+            .setMessage(message)
+            .setNegativeButton("انصراف", null)
+            .setPositiveButton("حذف از فهرست") { _, _ ->
+                products.removeAll { it.id == product.id }
+                saveData()
+                showPage(if (page == "home") "home" else "inventory")
+                toast("کالا از فهرست حذف شد؛ سوابق مالی حفظ شدند")
+            }.show()
     }
 
     private fun stockAdjustmentDialog(productId: Long) {
@@ -605,9 +658,19 @@ class MainActivity : Activity() {
     }
 
     private fun showForm(title: String, view: View, submit: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { isFillViewport = true; addView(view) }).setPositiveButton("ثبت", null).setNegativeButton("انصراف", null).create().also { dialog ->
-            dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { keepFormOpen = false; submit(); if (!keepFormOpen) dialog.dismiss() } }
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(view)
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(scrollView).setPositiveButton("ثبت", null).setNegativeButton("انصراف", null).create().also { dialog ->
+            dialog.setOnShowListener {
+                dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { keepFormOpen = false; submit(); if (!keepFormOpen) dialog.dismiss() }
+            }
             dialog.show()
+            dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
     }
     private fun invalid(message: String) { keepFormOpen = true; AlertDialog.Builder(this).setMessage(message).setPositiveButton("متوجه شدم", null).show() }
