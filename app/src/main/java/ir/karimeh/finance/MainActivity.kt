@@ -277,7 +277,7 @@ class MainActivity : Activity() {
         }
         small("ویرایش") { supplierDialog(s) }
         small("حذف") { deleteSupplier(s) }
-        small("تسویه") { supplierPaymentDialog(s.id) }
+        small("تسویه کامل") { settleSupplierInOneTap(s) }
         box.addView(actions)
         return box
     }
@@ -490,6 +490,25 @@ class MainActivity : Activity() {
             saveData(); showPage("purchase")
             toast("فاکتور ثبت شد؛ کل: ${money(total)} تومان، پرداخت: ${money(cp)} تومان، بدهی: ${money(total - cp)} تومان")
         }
+    }
+
+    private fun settleSupplierInOneTap(supplier: Supplier) {
+        val balance = supplierBalance(supplier.id)
+        if (balance <= 0L) {
+            toast("این تأمین‌کننده بدهی تسویه‌نشده‌ای ندارد")
+            return
+        }
+        val cash = cashBalance()
+        if (cash < balance) {
+            toast("موجودی نقدی کافی نیست؛ مانده بدهی ${money(balance)} تومان و موجودی نقد ${money(cash)} تومان است")
+            return
+        }
+        supplierPayments.add(
+            SupplierPayment(id(), supplier.id, balance, today(), "تسویه کامل بدهی با یک کلیک")
+        )
+        saveData()
+        showPage("suppliers")
+        toast("بدهی ${supplier.name} به مبلغ ${money(balance)} تومان به‌طور کامل تسویه شد")
     }
 
     private fun supplierPaymentDialog(prefill: Long? = null) {
