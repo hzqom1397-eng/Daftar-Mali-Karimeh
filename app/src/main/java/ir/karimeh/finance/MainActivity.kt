@@ -373,9 +373,34 @@ class MainActivity : Activity() {
     private fun purchaseDialog() {
         data class LineUi(val name: EditText, val unit: Spinner, val qty: EditText, val buy: EditText, val sell: EditText)
         val box = formBox()
-        val supplier = input("نام فروشنده / تأمین‌کننده")
+        // نام تأمین‌کننده‌های قبلی هنگام تایپ پیشنهاد می‌شود.
+        val supplier = AutoCompleteTextView(this).apply {
+            hint = "نام فروشنده / تأمین‌کننده"
+            textSize = 19f
+            setTextColor(INK)
+            setHintTextColor(0xFF858B86.toInt())
+            gravity = Gravity.RIGHT
+            inputType = InputType.TYPE_CLASS_TEXT
+            threshold = 1
+            val savedSupplierNames = suppliers.map { it.name.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .sorted()
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, savedSupplierNames))
+            setOnClickListener {
+                if (text.isNotBlank() && adapter.count > 0) showDropDown()
+            }
+            layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) }
+        }
         val supplierMobile = input("شماره موبایل فروشنده (اختیاری)", number = true)
         val supplierCard = input("شماره کارت فروشنده (اختیاری)", number = true)
+        supplier.setOnItemClickListener { _, _, position, _ ->
+            val selectedName = supplier.adapter.getItem(position)?.toString().orEmpty()
+            suppliers.firstOrNull { it.name.equals(selectedName, true) }?.let { saved ->
+                supplierMobile.setText(saved.mobile)
+                supplierCard.setText(saved.cardNumber)
+            }
+        }
         val date = input("تاریخ فاکتور").apply { setText(today()) }
         box.addView(supplier); box.addView(supplierMobile); box.addView(supplierCard); box.addView(date)
         val linesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
