@@ -43,6 +43,7 @@ private data class CreditSale(
     val qty: Double, val salePrice: Long, val paidAtSale: Long, val date: String
 ) { val total: Long get() = (qty * salePrice).toLong(); val debt: Long get() = total - paidAtSale }
 private data class CustomerPayment(val id: Long, val saleId: Long, val amount: Long, val date: String, val note: String)
+private data class OtherExpense(val id: Long, val title: String, val amount: Long, val date: String, val note: String)
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
@@ -54,6 +55,7 @@ class MainActivity : Activity() {
     private val creditSales = mutableListOf<CreditSale>()
     private val customerPayments = mutableListOf<CustomerPayment>()
     private val stockAdjustments = mutableListOf<StockAdjustment>()
+    private val otherExpenses = mutableListOf<OtherExpense>()
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var nav: LinearLayout
@@ -119,7 +121,7 @@ class MainActivity : Activity() {
         nav.removeAllViews()
         val items = listOf("home" to "خانه", "purchase" to "خرید", "more" to "بیشتر")
         items.forEach { (key, title) ->
-            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory"))
+            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory", "expenses"))
             val b = TextView(this).apply {
                 text = title; gravity = Gravity.CENTER; textSize = 13f
                 setTextColor(if (selected) Color.WHITE else GREEN)
@@ -136,13 +138,14 @@ class MainActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "طلب از مشتریان", "گزارش‌ها")
+        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "طلب از مشتریان", "سایر هزینه‌ها", "گزارش‌ها")
         AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which ->
             when (which) {
                 0 -> capitalDialog()
                 1 -> showPage("suppliers")
                 2 -> showPage("credit")
-                3 -> showPage("reports")
+                3 -> showPage("expenses")
+                4 -> showPage("reports")
             }
         }.show()
     }
@@ -156,6 +159,7 @@ class MainActivity : Activity() {
             "inventory" -> inventoryPage()
             "credit" -> creditPage()
             "reports" -> reportsPage()
+            "expenses" -> expensesPage()
         }
     }
 
@@ -339,6 +343,42 @@ class MainActivity : Activity() {
             val balance = saleBalance(sale.id)
             card(sale.customer, "${sale.productName} • ${qty(sale.qty)} ${unitOf(sale.productId)}", "مبلغ فروش: ${money(sale.total)} | دریافت اولیه: ${money(sale.paidAtSale)} | مانده: ${money(balance)} تومان | ${sale.date}")
             if (balance > 0) action("دریافت قسط از ${sale.customer}") { customerPaymentDialog(sale.id) }
+        }
+    }
+
+    private fun expensesPage() {
+        section("سایر هزینه‌های فروشگاه")
+        smallNote("هزینه‌هایی مثل خرید پلاستیک، اجاره، حمل‌ونقل، قبض‌ها و سایر مخارج را اینجا ثبت کنید. مبلغ هزینه از موجودی پول نقد کم می‌شود.")
+        action("＋ ثبت هزینه جدید") { otherExpenseDialog() }
+        section("جمع هزینه‌های ثبت‌شده")
+        card("مجموع سایر هزینه‌ها", "${money(otherExpenses.sumOf { it.amount })} تومان", "تعداد هزینه‌ها: ${otherExpenses.size} مورد")
+        section("سوابق هزینه‌ها")
+        if (otherExpenses.isEmpty()) empty("هنوز هزینه‌ای ثبت نشده است.")
+        otherExpenses.sortedByDescending { it.id }.forEach { expense ->
+            card(expense.title, "${money(expense.amount)} تومان", "تاریخ: ${expense.date}" + if (expense.note.isBlank()) "" else "\nتوضیحات: ${expense.note}")
+            action("حذف این هزینه") {
+                AlertDialog.Builder(this).setMessage("این هزینه حذف شود؟").setNegativeButton("انصراف", null).setPositiveButton("حذف") { _, _ ->
+                    otherExpenses.removeAll { it.id == expense.id }; saveData(); showPage("expenses"); toast("هزینه حذف شد")
+                }.show()
+            }
+        }
+    }
+
+    private fun otherExpenseDialog() {
+        val box = formBox()
+        val title = input("عنوان هزینه؛ مثل خرید پلاستیک یا اجاره")
+        val amount = input("مبلغ هزینه به تومان", number = true)
+        val date = input("تاریخ (شمسی)").apply { setText(today()) }
+        val note = input("توضیحات (اختیاری)")
+        box.addView(title); box.addView(amount); addLiveWords(box, amount); box.addView(date); box.addView(note)
+        showForm("ثبت سایر هزینه‌ها", box) {
+            val name = title.text.toString().trim()
+            val value = parseMoney(amount.text.toString())
+            if (name.isBlank()) return@showForm invalid("عنوان هزینه را وارد کنید")
+            if (value <= 0L) return@showForm invalid("مبلغ هزینه باید بیشتر از صفر باشد")
+            if (value > cashBalance()) return@showForm invalid("موجودی نقدی کافی نیست. موجودی فعلی: ${money(cashBalance())} تومان")
+            otherExpenses.add(OtherExpense(id(), name, value, date.text.toString().trim(), note.text.toString().trim()))
+            saveData(); showPage("expenses"); toast("هزینه ثبت شد و از موجودی نقدی کسر شد")
         }
     }
 
@@ -621,7 +661,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun cashBalance(): Long = capitals.sumOf { it.amount } - purchases.sumOf { it.cashPaid } - supplierPayments.sumOf { it.amount } + creditSales.sumOf { it.paidAtSale } + customerPayments.sumOf { it.amount }
+    private fun cashBalance(): Long = capitals.sumOf { it.amount } - purchases.sumOf { it.cashPaid } - supplierPayments.sumOf { it.amount } + creditSales.sumOf { it.paidAtSale } + customerPayments.sumOf { it.amount } - otherExpenses.sumOf { it.amount }
     private fun supplierBalance(supplierId: Long): Long = max(0L, purchases.filter { it.supplierId == supplierId }.sumOf { it.debt } - supplierPayments.filter { it.supplierId == supplierId }.sumOf { it.amount })
     private fun totalSupplierDebt(): Long = suppliers.sumOf { supplierBalance(it.id) }
     private fun saleBalance(saleId: Long): Long { val s = creditSales.firstOrNull { it.id == saleId } ?: return 0; return max(0L, s.debt - customerPayments.filter { it.saleId == saleId }.sumOf { it.amount }) }
@@ -640,6 +680,7 @@ class MainActivity : Activity() {
         putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note) }
+        putArray("otherExpenses", otherExpenses) { JSONObject().put("id", it.id).put("title", it.title).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
 
@@ -655,6 +696,7 @@ class MainActivity : Activity() {
             for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"))) }
+            for (i in 0 until array("otherExpenses").length()) { val o = array("otherExpenses").getJSONObject(i); otherExpenses.add(OtherExpense(o.getLong("id"), o.optString("title"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
 
@@ -666,8 +708,11 @@ class MainActivity : Activity() {
 
     private fun buildReportText(): String = buildString {
         append("دفتر مالی کریمه\nگزارش مالی فروشگاه\nتاریخ: ${today()}\n\n")
-        append("خلاصه مالی\nموجودی نقدی: ${money(cashBalance())} تومان\nبدهی تأمین‌کنندگان: ${money(totalSupplierDebt())} تومان\nطلب مشتریان: ${money(totalReceivable())} تومان\n\n")
-        append("حساب تأمین‌کنندگان\n")
+        append("خلاصه مالی\nموجودی نقدی: ${money(cashBalance())} تومان\nبدهی تأمین‌کنندگان: ${money(totalSupplierDebt())} تومان\nطلب مشتریان: ${money(totalReceivable())} تومان\nمجموع سایر هزینه‌ها: ${money(otherExpenses.sumOf { it.amount })} تومان\n\n")
+        append("سوابق سایر هزینه‌ها\n")
+        if (otherExpenses.isEmpty()) append("هزینه‌ای ثبت نشده است\n")
+        otherExpenses.sortedBy { it.id }.forEach { append("${it.date} | ${it.title} | ${money(it.amount)} تومان | ${it.note}\n") }
+        append("\nحساب تأمین‌کنندگان\n")
         suppliers.forEach { append("${it.name}: مانده ${money(supplierBalance(it.id))} تومان\n") }
         append("\nموجودی کالاها\n")
         products.forEach { p -> append("${p.name}: ${qty(stockOf(p.id))} ${p.unit}\n") }
