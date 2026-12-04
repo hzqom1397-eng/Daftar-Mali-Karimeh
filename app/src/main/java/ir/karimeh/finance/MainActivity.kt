@@ -29,7 +29,8 @@ private const val CREAM = 0xFFF7F4EA.toInt()
 private const val INK = 0xFF26332B.toInt()
 
 private data class Capital(val id: Long, val amount: Long, val date: String, val note: String)
-private data class Supplier(val id: Long, val name: String)
+private data class Supplier(val id: Long, val name: String, val mobile: String = "", val cardNumber: String = "")
+private data class StockAdjustment(val id: Long, val productId: Long, val quantity: Double, val date: String, val note: String)
 private data class Product(val id: Long, val name: String, val unit: String)
 private data class Purchase(
     val id: Long, val supplierId: Long, val supplierName: String,
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
     private val supplierPayments = mutableListOf<SupplierPayment>()
     private val creditSales = mutableListOf<CreditSale>()
     private val customerPayments = mutableListOf<CustomerPayment>()
+    private val stockAdjustments = mutableListOf<StockAdjustment>()
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var nav: LinearLayout
@@ -99,7 +101,8 @@ class MainActivity : Activity() {
             background = GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT, intArrayOf(GREEN, 0xFF0C3829.toInt()))
         }
         header.addView(text("دفتر مالی کریمه", 23, Color.WHITE, true))
-        header.addView(text("حسابداری فروشگاه مواد غذایی", 12, 0xFFE7EDE8.toInt()))
+        header.addView(text("حسابداری فروشگاه مواد غذایی", 14, 0xFFE7EDE8.toInt()))
+        header.addView(text("امروز: ${today()}", 16, Color.WHITE, true))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
         val scroll = ScrollView(this).apply { isFillViewport = true }
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(15), dp(13), dp(15), dp(20)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
@@ -113,9 +116,9 @@ class MainActivity : Activity() {
 
     private fun buildNav() {
         nav.removeAllViews()
-        val items = listOf("home" to "خانه", "purchase" to "خرید", "inventory" to "کالاها", "more" to "بیشتر")
+        val items = listOf("home" to "خانه", "purchase" to "خرید", "more" to "بیشتر")
         items.forEach { (key, title) ->
-            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports"))
+            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory"))
             val b = TextView(this).apply {
                 text = title; gravity = Gravity.CENTER; textSize = 13f
                 setTextColor(if (selected) Color.WHITE else GREEN)
@@ -132,7 +135,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "فروش نسیه مشتریان", "گزارش‌ها")
+        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "طلب از مشتریان", "گزارش‌ها")
         AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which ->
             when (which) {
                 0 -> capitalDialog()
@@ -158,11 +161,20 @@ class MainActivity : Activity() {
     private fun homePage() {
         section("خلاصه وضعیت مالی")
         card("تاریخ امروز", today(), "تاریخ شمسی")
-        card("موجودی نقدی", moneyWithWords(cashBalance()), "موجودی واقعی صندوق و سرمایه قابل استفاده")
+        card("کل آورده ثبت‌شده", moneyWithWords(capitals.sumOf { it.amount }), "مجموع سرمایه‌ای که وارد فروشگاه کرده‌ای")
+        card("موجودی پول نقد", moneyWithWords(cashBalance()), "پولی که اکنون در اختیار فروشگاه است")
         card("بدهی تأمین‌کنندگان", moneyWithWords(totalSupplierDebt()), "مانده خریدهای تسویه‌نشده")
         card("طلب از مشتریان", moneyWithWords(totalReceivable()), "مانده فروش‌های نسیه")
         card("تعداد کالاها", "${products.size} قلم", "مجموع موجودی: ${qty(products.sumOf { stockOf(it.id) })} واحد")
-        smallNote("تمام مبالغ برنامه به تومان هستند. خرید نسیه نقدینگی را کاهش نمی‌دهد؛ فقط پرداخت واقعی از موجودی نقدی کم می‌شود.")
+        smallNote("تمام مبالغ برنامه به تومان هستند. خرید نسیه از آورده کم نمی‌شود و فقط به بدهی فروشنده اضافه می‌شود.")
+        section("موجودی کالاهای فروشگاه")
+        if (products.isEmpty()) empty("با ثبت اولین خرید، کالاها در این قسمت نمایش داده می‌شوند.")
+        products.forEach { p ->
+            val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
+            card(p.name, "${qty(stockOf(p.id))} ${p.unit}", if (last == null) "قیمت ثبت نشده" else "خرید: ${money(last.purchasePrice)} | فروش: ${money(last.salePrice)}")
+            action("کاهش موجودی ${p.name}") { stockAdjustmentDialog(p.id) }
+        }
+        smallNote("برای دیدن سوابق و مدیریت کامل موجودی، از بخش بیشتر هم می‌توانی وارد فهرست کالاها شوی.")
     }
 
     private fun purchasePage() {
@@ -188,7 +200,7 @@ class MainActivity : Activity() {
         grouped.forEach { (s, balance) ->
             val detail = purchases.filter { it.supplierId == s.id }.sumOf { it.total }
             val paid = purchases.filter { it.supplierId == s.id }.sumOf { it.cashPaid } + supplierPayments.filter { it.supplierId == s.id }.sumOf { it.amount }
-            card(s.name, "مانده بدهی: ${money(balance)} تومان", "جمع خرید: ${money(detail)} | جمع پرداخت: ${money(paid)} تومان")
+            card(s.name, "مانده بدهی: ${money(balance)}", "موبایل: ${s.mobile.ifBlank { "ثبت نشده" }}\nشماره کارت: ${s.cardNumber.ifBlank { "ثبت نشده" }}\nجمع خرید: ${money(detail)} | جمع پرداخت: ${money(paid)}")
             action("پرداخت به ${s.name}") { supplierPaymentDialog(s.name) }
         }
         section("پرداخت‌های ثبت‌شده")
@@ -250,7 +262,7 @@ class MainActivity : Activity() {
 
     private fun capitalDialog() {
         val box = formBox(); val date = input("تاریخ (شمسی)").apply { setText(today()) }; val amount = input("مبلغ آورده به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(date); box.addView(amount); box.addView(note)
+        box.addView(date); box.addView(amount); addLiveWords(box, amount); box.addView(note)
         showForm("ثبت آورده", box) {
             val v = parseMoney(amount.text.toString())
             if (v <= 0) return@showForm invalid("مبلغ آورده باید بیشتر از صفر باشد")
@@ -261,13 +273,26 @@ class MainActivity : Activity() {
     private fun purchaseDialog() {
         data class LineUi(val name: EditText, val unit: Spinner, val qty: EditText, val buy: EditText, val sell: EditText)
         val box = formBox()
-        val supplier = input("نام تأمین‌کننده")
-        val date = input("تاریخ فاکتور (مثلاً ۱۴۰۵/۰۹/۱۲)").apply { setText(today()) }
-        val cash = input("مبلغ پرداخت نقدی کل فاکتور به تومان", number = true)
-        box.addView(supplier); box.addView(date); box.addView(cash)
+        val supplier = input("نام فروشنده / تأمین‌کننده")
+        val supplierMobile = input("شماره موبایل فروشنده (اختیاری)", number = true)
+        val supplierCard = input("شماره کارت فروشنده (اختیاری)", number = true)
+        val date = input("تاریخ فاکتور").apply { setText(today()) }
+        box.addView(supplier); box.addView(supplierMobile); box.addView(supplierCard); box.addView(date)
         val linesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(linesBox)
+        val totalLabel = text("جمع کل فاکتور: ۰ تومان", 21, GREEN, true)
+        val totalWords = text("به حروف: صفر تومان", 16, INK, true)
+        box.addView(totalLabel); box.addView(totalWords)
+        val cash = input("مبلغی که نقداً پرداخت می‌کنی", number = true)
+        val cashWords = text("به حروف: صفر تومان", 15, INK)
+        box.addView(cash); box.addView(cashWords)
         val rows = mutableListOf<LineUi>()
+        fun refreshInvoiceTotal() {
+            val total = rows.sumOf { (parseDouble(it.qty.text.toString()) * parseMoney(it.buy.text.toString())).toLong() }
+            totalLabel.text = "جمع کل فاکتور: ${moneyDigits(total)} تومان"
+            totalWords.text = "به حروف: ${numberToPersianWords(total)} تومان"
+        }
+        cash.addTextChangedListener(simpleWatcher { cashWords.text = "به حروف: ${numberToPersianWords(parseMoney(cash.text.toString()))} تومان" })
         fun addLine() {
             val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(Color.WHITE, 12, 0xFFE4DFD3.toInt()) }
             val name = input("نام کالا")
@@ -287,7 +312,16 @@ class MainActivity : Activity() {
             buy.hint = "خرید/واحد"
             sell.hint = "فروش/واحد"
             linesBox.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-            rows.add(LineUi(name, unit, q, buy, sell))
+            val row = LineUi(name, unit, q, buy, sell)
+            rows.add(row)
+            val lineWords = text("خرید: صفر تومان  |  فروش: صفر تومان", 14, INK)
+            panel.addView(lineWords)
+            val watcher = simpleWatcher {
+                refreshInvoiceTotal()
+                lineWords.text = "خرید: ${numberToPersianWords(parseMoney(buy.text.toString()))} تومان\nفروش: ${numberToPersianWords(parseMoney(sell.text.toString()))} تومان"
+            }
+            q.addTextChangedListener(watcher); buy.addTextChangedListener(watcher); sell.addTextChangedListener(watcher)
+            refreshInvoiceTotal()
         }
         val add = TextView(this).apply { text = "＋ افزودن جنس دیگر به همین فاکتور"; textSize = 14f; gravity = Gravity.CENTER; setTextColor(GREEN); setPadding(dp(10), dp(13), dp(10), dp(13)); background = rounded(0xFFEAF1EC.toInt(), 12, GREEN); setOnClickListener { addLine() } }
         box.addView(add)
@@ -307,7 +341,11 @@ class MainActivity : Activity() {
             val cp = parseMoney(cash.text.toString())
             if (cp < 0 || cp > total) return@showForm invalid("پرداخت نقدی نباید از مبلغ کل فاکتور بیشتر باشد: ${money(total)} تومان")
             if (cp > cashBalance()) return@showForm invalid("نقدینگی کافی نیست. موجودی فعلی: ${money(cashBalance())} تومان")
-            val s = suppliers.firstOrNull { it.name.equals(sn, true) } ?: Supplier(id(), sn).also { suppliers.add(it) }
+            val s = suppliers.firstOrNull { it.name.equals(sn, true) }?.let { old ->
+                val updated = old.copy(mobile = supplierMobile.text.toString().trim().ifBlank { old.mobile }, cardNumber = supplierCard.text.toString().trim().ifBlank { old.cardNumber })
+                suppliers[suppliers.indexOf(old)] = updated
+                updated
+            } ?: Supplier(id(), sn, supplierMobile.text.toString().trim(), supplierCard.text.toString().trim()).also { suppliers.add(it) }
             val invoiceId = id()
             var remainingCash = cp
             parsed.forEach { item ->
@@ -330,7 +368,7 @@ class MainActivity : Activity() {
         val box = formBox(); val date = input("تاریخ پرداخت (شمسی)").apply { setText(today()) }; val names = suppliers.map { it.name }
         val spinner = Spinner(this).apply { adapter = adapter(names); if (prefill != null) setSelection(names.indexOf(prefill).coerceAtLeast(0)) }
         val amount = input("مبلغ پرداخت به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(date); box.addView(spinner); box.addView(amount); box.addView(note)
+        box.addView(date); box.addView(spinner); box.addView(amount); addLiveWords(box, amount); box.addView(note)
         showForm("تسویه بدهی تأمین‌کننده", box) {
             val s = suppliers.firstOrNull { it.name == spinner.selectedItem.toString() } ?: return@showForm
             val v = parseMoney(amount.text.toString()); val balance = supplierBalance(s.id)
@@ -350,12 +388,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun stockAdjustmentDialog(productId: Long) {
+        val product = products.firstOrNull { it.id == productId } ?: return
+        val box = formBox()
+        val current = stockOf(productId)
+        val quantity = input("مقدار کاهشی به ${product.unit}", decimal = true)
+        val date = input("تاریخ").apply { setText(today()) }
+        val note = input("توضیح (مثلاً فروش نقدی یا ضایعات)")
+        box.addView(text("موجودی فعلی: ${qty(current)} ${product.unit}", 18, GREEN, true))
+        box.addView(quantity); box.addView(date); box.addView(note)
+        showForm("کاهش موجودی ${product.name}", box) {
+            val q = parseDouble(quantity.text.toString())
+            if (q <= 0 || q > current) return@showForm invalid("مقدار باید بیشتر از صفر و حداکثر ${qty(current)} باشد")
+            stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim()))
+            saveData(); showPage(if (page == "home") "home" else "inventory"); toast("موجودی کالا کاهش یافت")
+        }
+    }
+
     private fun creditSaleDialog() {
         if (products.isEmpty()) return toast("ابتدا کالا را با ثبت خرید وارد موجودی کنید")
         val box = formBox(); val date = input("تاریخ فروش (شمسی)").apply { setText(today()) }; val customer = input("نام مشتری"); val choices = products.map { it.name }
         val productSpinner = Spinner(this).apply { adapter = adapter(choices) }
         val quantity = input("مقدار فروش نسیه", decimal = true); val price = input("قیمت فروش هر واحد به تومان", number = true); val paid = input("دریافت نقدی هنگام فروش (اختیاری)", number = true)
         listOf(date, customer, productSpinner, quantity, price, paid).forEach { box.addView(it) }
+        addLiveWords(box, price); addLiveWords(box, paid)
         showForm("ثبت فروش نسیه", box) {
             val cn = customer.text.toString().trim(); val p = products.firstOrNull { it.name == productSpinner.selectedItem.toString() } ?: return@showForm
             val q = parseDouble(quantity.text.toString()); val sp = parseMoney(price.text.toString()); val received = parseMoney(paid.text.toString())
@@ -374,7 +430,7 @@ class MainActivity : Activity() {
         val labels = eligible.map { "${it.customer} • ${it.productName} • مانده ${money(saleBalance(it.id))}" }
         val spinner = Spinner(this).apply { adapter = adapter(labels); if (saleId != null) setSelection(eligible.indexOfFirst { it.id == saleId }.coerceAtLeast(0)) }
         val amount = input("مبلغ دریافتی به تومان", number = true); val note = input("توضیحات (اختیاری)")
-        box.addView(date); box.addView(spinner); box.addView(amount); box.addView(note)
+        box.addView(date); box.addView(spinner); box.addView(amount); addLiveWords(box, amount); box.addView(note)
         showForm("دریافت از مشتری", box) {
             val sale = eligible.getOrNull(spinner.selectedItemPosition) ?: return@showForm
             val v = parseMoney(amount.text.toString()); val balance = saleBalance(sale.id)
@@ -388,19 +444,20 @@ class MainActivity : Activity() {
     private fun totalSupplierDebt(): Long = suppliers.sumOf { supplierBalance(it.id) }
     private fun saleBalance(saleId: Long): Long { val s = creditSales.firstOrNull { it.id == saleId } ?: return 0; return max(0L, s.debt - customerPayments.filter { it.saleId == saleId }.sumOf { it.amount }) }
     private fun totalReceivable(): Long = creditSales.sumOf { saleBalance(it.id) }
-    private fun stockOf(productId: Long): Double = purchases.filter { it.productId == productId }.sumOf { it.qty } - creditSales.filter { it.productId == productId }.sumOf { it.qty }
+    private fun stockOf(productId: Long): Double = purchases.filter { it.productId == productId }.sumOf { it.qty } - creditSales.filter { it.productId == productId }.sumOf { it.qty } - stockAdjustments.filter { it.productId == productId }.sumOf { it.quantity }
     private fun unitOf(productId: Long): String = products.firstOrNull { it.id == productId }?.unit ?: "واحد"
 
     private fun saveData() {
         val root = JSONObject()
         fun <T> putArray(key: String, list: List<T>, make: (T) -> JSONObject) { val a = JSONArray(); list.forEach { a.put(make(it)) }; root.put(key, a) }
         putArray("capitals", capitals) { JSONObject().put("id", it.id).put("amount", it.amount).put("date", it.date).put("note", it.note) }
-        putArray("suppliers", suppliers) { JSONObject().put("id", it.id).put("name", it.name) }
+        putArray("suppliers", suppliers) { JSONObject().put("id", it.id).put("name", it.name).put("mobile", it.mobile).put("cardNumber", it.cardNumber) }
         putArray("products", products) { JSONObject().put("id", it.id).put("name", it.name).put("unit", it.unit) }
         putArray("purchases", purchases) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("supplierName", it.supplierName).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("purchasePrice", it.purchasePrice).put("salePrice", it.salePrice).put("cashPaid", it.cashPaid).put("date", it.date).put("invoiceId", it.invoiceId) }
         putArray("supplierPayments", supplierPayments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
+        putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note) }
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
 
@@ -409,12 +466,13 @@ class MainActivity : Activity() {
             val r = JSONObject(prefs.getString(DATA_KEY, "{}") ?: "{}")
             fun array(key: String) = r.optJSONArray(key) ?: JSONArray()
             for (i in 0 until array("capitals").length()) { val o = array("capitals").getJSONObject(i); capitals.add(Capital(o.getLong("id"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
-            for (i in 0 until array("suppliers").length()) { val o = array("suppliers").getJSONObject(i); suppliers.add(Supplier(o.getLong("id"), o.getString("name"))) }
+            for (i in 0 until array("suppliers").length()) { val o = array("suppliers").getJSONObject(i); suppliers.add(Supplier(o.getLong("id"), o.getString("name"), o.optString("mobile"), o.optString("cardNumber"))) }
             for (i in 0 until array("products").length()) { val o = array("products").getJSONObject(i); products.add(Product(o.getLong("id"), o.getString("name"), o.optString("unit", "کیلوگرم"))) }
             for (i in 0 until array("purchases").length()) { val o = array("purchases").getJSONObject(i); purchases.add(Purchase(o.getLong("id"), o.getLong("supplierId"), o.getString("supplierName"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("purchasePrice"), o.getLong("salePrice"), o.getLong("cashPaid"), o.getString("date"), o.optLong("invoiceId", o.getLong("id")))) }
             for (i in 0 until array("supplierPayments").length()) { val o = array("supplierPayments").getJSONObject(i); supplierPayments.add(SupplierPayment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
+            for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"))) }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
 
@@ -431,6 +489,8 @@ class MainActivity : Activity() {
         suppliers.forEach { append("${it.name}: مانده ${money(supplierBalance(it.id))} تومان\n") }
         append("\nموجودی کالاها\n")
         products.forEach { p -> append("${p.name}: ${qty(stockOf(p.id))} ${p.unit}\n") }
+        append("\nکاهش‌های دستی موجودی\n")
+        stockAdjustments.forEach { a -> append("${a.date} | ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} | ${qty(a.quantity)} | ${a.note}\n") }
         append("\nسوابق خرید و قیمت‌ها\n")
         purchases.sortedBy { it.id }.forEach { append("${it.date} | ${it.supplierName} | ${it.productName} | ${qty(it.qty)} | خرید واحد ${money(it.purchasePrice)} | فروش واحد ${money(it.salePrice)} | کل ${money(it.total)} | نقدی ${money(it.cashPaid)} | نسیه ${money(it.debt)} تومان\n") }
         append("\nطلب مشتریان\n")
@@ -468,27 +528,27 @@ class MainActivity : Activity() {
     private fun invalid(message: String) { keepFormOpen = true; AlertDialog.Builder(this).setMessage(message).setPositiveButton("متوجه شدم", null).show() }
     private fun formBox() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
     private fun input(hintText: String, number: Boolean = false, decimal: Boolean = false): EditText = EditText(this).apply {
-        hint = hintText; textSize = 17f; setTextColor(INK); setHintTextColor(0xFF858B86.toInt()); gravity = Gravity.RIGHT
+        hint = hintText; textSize = 19f; setTextColor(INK); setHintTextColor(0xFF858B86.toInt()); gravity = Gravity.RIGHT
         inputType = when { decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; number -> InputType.TYPE_CLASS_NUMBER; else -> InputType.TYPE_CLASS_TEXT }
         layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) }
     }
     private fun adapter(values: List<String>) = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, values)
     private fun action(title: String, click: () -> Unit) {
         val b = TextView(this).apply {
-            text = title; gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
+            text = title; gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
             setPadding(dp(15), dp(13), dp(15), dp(13)); background = rounded(Color.WHITE, 15, 0xFFE4DFD3.toInt()); isClickable = true; setOnClickListener { click() }
         }
         content.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
     private fun card(title: String, value: String, detail: String = "") {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(15), dp(12), dp(15), dp(12)); background = rounded(Color.WHITE, 17, 0xFFE8E2D6.toInt()) }
-        box.addView(text(title, 16, 0xFF6F786F.toInt(), true)); box.addView(text(value, 19, GREEN, true))
-        if (detail.isNotBlank()) box.addView(text(detail, 14, 0xFF606960.toInt()))
+        box.addView(text(title, 18, 0xFF6F786F.toInt(), true)); box.addView(text(value, 22, GREEN, true))
+        if (detail.isNotBlank()) box.addView(text(detail, 16, 0xFF606960.toInt()))
         content.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
     }
-    private fun section(s: String) { content.addView(text(s, 20, GREEN, true).apply { setPadding(0, dp(8), 0, dp(8)) }) }
-    private fun smallNote(s: String) { content.addView(text(s, 14, 0xFF626B64.toInt()).apply { setPadding(dp(3), dp(5), dp(3), dp(9)) }) }
-    private fun empty(s: String) { content.addView(text(s, 15, 0xFF7B817C.toInt()).apply { setPadding(dp(4), dp(10), dp(4), dp(14)) }) }
+    private fun section(s: String) { content.addView(text(s, 22, GREEN, true).apply { setPadding(0, dp(8), 0, dp(8)) }) }
+    private fun smallNote(s: String) { content.addView(text(s, 16, 0xFF626B64.toInt()).apply { setPadding(dp(3), dp(5), dp(3), dp(9)) }) }
+    private fun empty(s: String) { content.addView(text(s, 17, 0xFF7B817C.toInt()).apply { setPadding(dp(4), dp(10), dp(4), dp(14)) }) }
     private fun text(s: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply { text = s; textSize = size.toFloat(); setTextColor(color); gravity = Gravity.RIGHT; typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL); layoutDirection = View.LAYOUT_DIRECTION_RTL }
     private fun rounded(color: Int, radius: Int, stroke: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), stroke) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -496,11 +556,24 @@ class MainActivity : Activity() {
     private fun id() = System.currentTimeMillis() * 1000 + (0..999).random()
     private fun today() = Jalali.today().format()
     private fun qty(v: Double) = String.format(Locale("fa", "IR"), "%.3f", v).trimEnd('۰', '0').trimEnd('٫', '.')
+    private fun moneyDigits(v: Long): String = String.format(Locale("fa", "IR"), "%,d", v)
     private fun money(v: Long): String {
-        val digits = String.format(Locale("fa", "IR"), "%,d", v)
+        val digits = moneyDigits(v)
         return "$digits تومان\nبه حروف: ${numberToPersianWords(v)} تومان"
     }
+    private fun simpleWatcher(onChange: () -> Unit) = object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { onChange() }
+        override fun afterTextChanged(s: android.text.Editable?) {}
+    }
     private fun moneyWithWords(v: Long) = money(v)
+    private fun addLiveWords(parent: LinearLayout, edit: EditText) {
+        val words = text("به حروف: صفر تومان", 15, INK)
+        parent.addView(words)
+        edit.addTextChangedListener(simpleWatcher {
+            words.text = "به حروف: ${numberToPersianWords(parseMoney(edit.text.toString()))} تومان"
+        })
+    }
     private fun numberToPersianWords(number: Long): String {
         if (number == 0L) return "صفر"
         if (number < 0L) return "منفی ${numberToPersianWords(-number)}"
