@@ -30,7 +30,7 @@ private const val INK = 0xFF26332B.toInt()
 
 private data class Capital(val id: Long, val amount: Long, val date: String, val note: String)
 private data class Supplier(val id: Long, val name: String, val mobile: String = "", val cardNumber: String = "")
-private data class StockAdjustment(val id: Long, val productId: Long, val quantity: Double, val date: String, val note: String)
+private data class StockAdjustment(val id: Long, val productId: Long, val quantity: Double, val date: String, val note: String, val cashReceived: Long = 0L)
 private data class Product(val id: Long, val name: String, val unit: String)
 private data class Purchase(
     val id: Long, val supplierId: Long, val supplierName: String,
@@ -641,14 +641,45 @@ class MainActivity : Activity() {
         val current = stockOf(productId)
         val quantity = input("مقدار کاهشی به ${product.unit}", decimal = true)
         val date = input("تاریخ").apply { setText(today()) }
-        val note = input("توضیح (مثلاً فروش نقدی یا ضایعات)")
+        val cashSale = CheckBox(this).apply {
+            text = "این کاهش موجودی بابت فروش نقدی است"
+            textSize = 17f
+            setTextColor(GREEN)
+            isChecked = false
+        }
+        val lastSalePrice = purchases.lastOrNull { it.productId == productId }?.salePrice ?: 0L
+        val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply {
+            if (lastSalePrice > 0L) setText(lastSalePrice.toString())
+        }
+        val saleTotal = text("مبلغ فروش: صفر تومان", 17, GREEN, true)
+        val note = input("توضیح (اختیاری؛ مثلاً ضایعات یا مصرف شخصی)")
+        val priceViews = listOf<View>(salePrice, saleTotal)
+        priceViews.forEach { it.visibility = View.GONE }
         box.addView(text("موجودی فعلی: ${qty(current)} ${product.unit}", 18, GREEN, true))
-        box.addView(quantity); box.addView(date); box.addView(note)
+        box.addView(quantity)
+        box.addView(cashSale)
+        priceViews.forEach { box.addView(it) }
+        box.addView(date)
+        box.addView(note)
+        fun updateSaleTotal() {
+            val total = (parseDouble(quantity.text.toString()) * parseMoney(salePrice.text.toString())).toLong()
+            saleTotal.text = "مبلغ فروش نقدی: ${moneyDigits(total)} تومان"
+        }
+        cashSale.setOnCheckedChangeListener { _, checked ->
+            priceViews.forEach { it.visibility = if (checked) View.VISIBLE else View.GONE }
+            updateSaleTotal()
+        }
+        quantity.addTextChangedListener(simpleWatcher { updateSaleTotal() })
+        salePrice.addTextChangedListener(simpleWatcher { updateSaleTotal() })
         showForm("کاهش موجودی ${product.name}", box) {
             val q = parseDouble(quantity.text.toString())
             if (q <= 0 || q > current) return@showForm invalid("مقدار باید بیشتر از صفر و حداکثر ${qty(current)} باشد")
-            stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim()))
-            saveData(); showPage(if (page == "home") "home" else "inventory"); toast("موجودی کالا کاهش یافت")
+            val unitPrice = if (cashSale.isChecked) parseMoney(salePrice.text.toString()) else 0L
+            if (cashSale.isChecked && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
+            val received = if (cashSale.isChecked) (q * unitPrice).toLong() else 0L
+            stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim(), received))
+            saveData(); showPage(if (page == "home") "home" else "inventory")
+            toast(if (cashSale.isChecked) "فروش نقدی ثبت شد و ${moneyDigits(received)} تومان به موجودی نقد اضافه شد" else "موجودی کالا کاهش یافت")
         }
     }
 
@@ -686,7 +717,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun cashBalance(): Long = capitals.sumOf { it.amount } - purchases.sumOf { it.cashPaid } - supplierPayments.sumOf { it.amount } + creditSales.sumOf { it.paidAtSale } + customerPayments.sumOf { it.amount } - otherExpenses.sumOf { it.amount }
+    private fun cashBalance(): Long = capitals.sumOf { it.amount } - purchases.sumOf { it.cashPaid } - supplierPayments.sumOf { it.amount } + creditSales.sumOf { it.paidAtSale } + customerPayments.sumOf { it.amount } + stockAdjustments.sumOf { it.cashReceived } - otherExpenses.sumOf { it.amount }
     private fun supplierBalance(supplierId: Long): Long = max(0L, purchases.filter { it.supplierId == supplierId }.sumOf { it.debt } - supplierPayments.filter { it.supplierId == supplierId }.sumOf { it.amount })
     private fun totalSupplierDebt(): Long = suppliers.sumOf { supplierBalance(it.id) }
     private fun saleBalance(saleId: Long): Long { val s = creditSales.firstOrNull { it.id == saleId } ?: return 0; return max(0L, s.debt - customerPayments.filter { it.saleId == saleId }.sumOf { it.amount }) }
@@ -704,7 +735,7 @@ class MainActivity : Activity() {
         putArray("supplierPayments", supplierPayments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
-        putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note) }
+        putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived) }
         putArray("otherExpenses", otherExpenses) { JSONObject().put("id", it.id).put("title", it.title).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
@@ -720,7 +751,7 @@ class MainActivity : Activity() {
             for (i in 0 until array("supplierPayments").length()) { val o = array("supplierPayments").getJSONObject(i); supplierPayments.add(SupplierPayment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
-            for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"))) }
+            for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L))) }
             for (i in 0 until array("otherExpenses").length()) { val o = array("otherExpenses").getJSONObject(i); otherExpenses.add(OtherExpense(o.getLong("id"), o.optString("title"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
