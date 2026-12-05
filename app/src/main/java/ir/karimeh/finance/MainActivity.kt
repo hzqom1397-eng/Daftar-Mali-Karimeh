@@ -119,7 +119,7 @@ class MainActivity : Activity() {
 
     private fun buildNav() {
         nav.removeAllViews()
-        val items = listOf("home" to "خانه", "purchase" to "خرید", "more" to "بیشتر")
+        val items = listOf("home" to "خانه", "purchase" to "خرید", "sales" to "فروش", "more" to "بیشتر")
         items.forEach { (key, title) ->
             val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory", "expenses"))
             val b = TextView(this).apply {
@@ -160,6 +160,7 @@ class MainActivity : Activity() {
             "credit" -> creditPage()
             "reports" -> reportsPage()
             "expenses" -> expensesPage()
+            "sales" -> salesPage()
         }
     }
 
@@ -640,47 +641,100 @@ class MainActivity : Activity() {
         val box = formBox()
         val current = stockOf(productId)
         val quantity = input("مقدار کاهشی به ${product.unit}", decimal = true)
-        val date = input("تاریخ").apply { setText(today()) }
-        val cashSale = CheckBox(this).apply {
-            text = "این کاهش موجودی بابت فروش نقدی است"
-            textSize = 17f
-            setTextColor(GREEN)
-            isChecked = false
-        }
+        val date = input("تاریخ (شمسی)").apply { setText(today()) }
+        val saleType = Spinner(this).apply { adapter = adapter(listOf("کاهش عادی موجودی / ضایعات", "فروش نقدی", "فروش نسیه")) }
+        val customer = input("نام مشتری (برای فروش نسیه)")
         val lastSalePrice = purchases.lastOrNull { it.productId == productId }?.salePrice ?: 0L
-        val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply {
-            if (lastSalePrice > 0L) setText(lastSalePrice.toString())
-        }
-        val saleTotal = text("مبلغ فروش: صفر تومان", 17, GREEN, true)
+        val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply { if (lastSalePrice > 0L) setText(lastSalePrice.toString()) }
+        val paid = input("مبلغ دریافتی نقدی هنگام فروش نسیه (اختیاری)", number = true)
+        val saleTotal = text("مبلغ کل فروش: صفر تومان", 17, GREEN, true)
         val note = input("توضیح (اختیاری؛ مثلاً ضایعات یا مصرف شخصی)")
-        val priceViews = listOf<View>(salePrice, saleTotal)
-        priceViews.forEach { it.visibility = View.GONE }
         box.addView(text("موجودی فعلی: ${qty(current)} ${product.unit}", 18, GREEN, true))
-        box.addView(quantity)
-        box.addView(cashSale)
-        priceViews.forEach { box.addView(it) }
-        box.addView(date)
-        box.addView(note)
-        fun updateSaleTotal() {
+        box.addView(quantity); box.addView(text("نوع عملیات", 15, INK, true)); box.addView(saleType)
+        box.addView(customer); box.addView(salePrice); box.addView(saleTotal); box.addView(paid); box.addView(date); box.addView(note)
+        fun updateVisibility() {
+            val mode = saleType.selectedItemPosition
+            customer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            salePrice.visibility = if (mode != 0) View.VISIBLE else View.GONE
+            saleTotal.visibility = if (mode != 0) View.VISIBLE else View.GONE
+            paid.visibility = if (mode == 2) View.VISIBLE else View.GONE
             val total = (parseDouble(quantity.text.toString()) * parseMoney(salePrice.text.toString())).toLong()
-            saleTotal.text = "مبلغ فروش نقدی: ${moneyDigits(total)} تومان"
+            saleTotal.text = "مبلغ کل فروش: ${moneyDigits(total)} تومان"
         }
-        cashSale.setOnCheckedChangeListener { _, checked ->
-            priceViews.forEach { it.visibility = if (checked) View.VISIBLE else View.GONE }
-            updateSaleTotal()
+        saleType.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = updateVisibility()
         }
-        quantity.addTextChangedListener(simpleWatcher { updateSaleTotal() })
-        salePrice.addTextChangedListener(simpleWatcher { updateSaleTotal() })
+        quantity.addTextChangedListener(simpleWatcher { updateVisibility() })
+        salePrice.addTextChangedListener(simpleWatcher { updateVisibility() })
+        paid.addTextChangedListener(simpleWatcher { updateVisibility() })
+        updateVisibility()
         showForm("کاهش موجودی ${product.name}", box) {
             val q = parseDouble(quantity.text.toString())
             if (q <= 0 || q > current) return@showForm invalid("مقدار باید بیشتر از صفر و حداکثر ${qty(current)} باشد")
-            val unitPrice = if (cashSale.isChecked) parseMoney(salePrice.text.toString()) else 0L
-            if (cashSale.isChecked && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
-            val received = if (cashSale.isChecked) (q * unitPrice).toLong() else 0L
-            stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim(), received))
+            val mode = saleType.selectedItemPosition
+            val unitPrice = if (mode != 0) parseMoney(salePrice.text.toString()) else 0L
+            if (mode != 0 && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
+            val total = (q * unitPrice).toLong()
+            if (mode == 1) {
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim().ifBlank { "فروش نقدی" }, total))
+            } else if (mode == 2) {
+                val customerName = customer.text.toString().trim()
+                val received = parseMoney(paid.text.toString())
+                if (customerName.isBlank()) return@showForm invalid("نام مشتری را وارد کنید")
+                if (received < 0L || received > total) return@showForm invalid("دریافتی اولیه نمی‌تواند از مبلغ کل فروش بیشتر باشد")
+                creditSales.add(CreditSale(id(), customerName, productId, product.name, q, unitPrice, received, date.text.toString().trim()))
+            } else {
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim(), 0L))
+            }
             saveData(); showPage(if (page == "home") "home" else "inventory")
-            toast(if (cashSale.isChecked) "فروش نقدی ثبت شد و ${moneyDigits(received)} تومان به موجودی نقد اضافه شد" else "موجودی کالا کاهش یافت")
+            toast(when (mode) { 1 -> "فروش نقدی ثبت شد و ${moneyDigits(total)} تومان به موجودی نقد اضافه شد"; 2 -> "فروش نسیه ثبت شد؛ موجودی کم و طلب مشتری ثبت شد"; else -> "موجودی کالا کاهش یافت" })
         }
+    }
+
+    private fun salesPage() {
+        section("گزارش فروش")
+        smallNote("فروش‌های نقدی و نسیه‌ای که از قسمت کاهش موجودی ثبت می‌شوند، خودکار در این گزارش قرار می‌گیرند.")
+        val period = Spinner(this).apply { adapter = adapter(listOf("فروش روزانه", "فروش هفتگی", "فروش ماهانه")) }
+        content.addView(period, LinearLayout.LayoutParams(-1, dp(52)))
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(panel)
+        fun refresh() {
+            panel.removeAllViews()
+            val todayParts = today().split('/', '-')
+            val year = todayParts.getOrNull(0).orEmpty(); val month = todayParts.getOrNull(1).orEmpty(); val day = todayParts.getOrNull(2).orEmpty()
+            val mode = period.selectedItemPosition
+            fun included(d: String): Boolean {
+                val p = d.split('/', '-')
+                if (p.size < 3) return false
+                return when (mode) {
+                    0 -> d == today()
+                    1 -> p[0] == year && p[1] == month && ((p[2].toIntOrNull() ?: 0) - 1) / 7 == ((day.toIntOrNull() ?: 1) - 1) / 7
+                    else -> p[0] == year && p[1] == month
+                }
+            }
+            val cashRows = stockAdjustments.filter { it.cashReceived > 0L && included(it.date) }
+            val creditRows = creditSales.filter { included(it.date) }
+            val cashTotal = cashRows.sumOf { it.cashReceived }
+            val creditTotal = creditRows.sumOf { it.total }
+            val qtyTotal = cashRows.sumOf { it.quantity } + creditRows.sumOf { it.qty }
+            val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(Color.WHITE, 15, GOLD) }
+            summary.addView(text("مجموع فروش: ${moneyDigits(cashTotal + creditTotal)} تومان", 21, GREEN, true))
+            summary.addView(text("نقدی: ${moneyDigits(cashTotal)} تومان  |  نسیه: ${moneyDigits(creditTotal)} تومان", 16, INK))
+            summary.addView(text("تعداد کالاهای فروخته‌شده: ${qty(qtyTotal)} واحد", 16, GREEN, true))
+            panel.addView(summary, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            panel.addView(text("فروش نقدی", 18, GREEN, true))
+            if (cashRows.isEmpty()) panel.addView(text("فروش نقدی در این بازه ثبت نشده است", 15, INK))
+            cashRows.forEach { a -> panel.addView(text("${a.date} • ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} • ${qty(a.quantity)} واحد • ${moneyDigits(a.cashReceived)} تومان", 15, INK)) }
+            panel.addView(text("فروش نسیه", 18, GREEN, true))
+            if (creditRows.isEmpty()) panel.addView(text("فروش نسیه در این بازه ثبت نشده است", 15, INK))
+            creditRows.forEach { a -> panel.addView(text("${a.date} • ${a.customer} • ${a.productName} • ${qty(a.qty)} واحد • ${moneyDigits(a.total)} تومان", 15, INK)) }
+        }
+        period.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = refresh()
+        }
+        refresh()
     }
 
     private fun creditSaleDialog() {
