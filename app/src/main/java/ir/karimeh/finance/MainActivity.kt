@@ -30,7 +30,10 @@ private const val INK = 0xFF26332B.toInt()
 
 private data class Capital(val id: Long, val amount: Long, val date: String, val note: String)
 private data class Supplier(val id: Long, val name: String, val mobile: String = "", val cardNumber: String = "")
-private data class StockAdjustment(val id: Long, val productId: Long, val quantity: Double, val date: String, val note: String, val cashReceived: Long = 0L)
+private data class StockAdjustment(
+    val id: Long, val productId: Long, val quantity: Double, val date: String,
+    val note: String, val cashReceived: Long = 0L, val costPrice: Long = 0L
+)
 private data class Product(val id: Long, val name: String, val unit: String)
 private data class Purchase(
     val id: Long, val supplierId: Long, val supplierName: String,
@@ -40,7 +43,8 @@ private data class Purchase(
 private data class SupplierPayment(val id: Long, val supplierId: Long, val amount: Long, val date: String, val note: String)
 private data class CreditSale(
     val id: Long, val customer: String, val productId: Long, val productName: String,
-    val qty: Double, val salePrice: Long, val paidAtSale: Long, val date: String
+    val qty: Double, val salePrice: Long, val paidAtSale: Long, val date: String,
+    val note: String = "", val costPrice: Long = 0L
 ) { val total: Long get() = (qty * salePrice).toLong(); val debt: Long get() = total - paidAtSale }
 private data class CustomerPayment(val id: Long, val saleId: Long, val amount: Long, val date: String, val note: String)
 private data class OtherExpense(val id: Long, val title: String, val amount: Long, val date: String, val note: String)
@@ -332,7 +336,8 @@ class MainActivity : Activity() {
         products.forEach { p ->
             val stock = stockOf(p.id)
             val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
-            card(p.name, "موجودی: ${qty(stock)} ${p.unit}", if (last == null) "هنوز خریدی ثبت نشده" else "آخرین خرید: ${money(last.purchasePrice)} | قیمت فروش: ${money(last.salePrice)} تومان")
+            val averageCost = weightedAverageCost(p.id)
+            card(p.name, "موجودی: ${qty(stock)} ${p.unit}", if (last == null) "هنوز خریدی ثبت نشده" else "میانگین خرید: ${money(averageCost)} | آخرین قیمت فروش: ${money(last.salePrice)} تومان")
             action("حذف کالا ${p.name}") { deleteProduct(p) }
             val history = purchases.filter { it.productId == p.id }.sortedByDescending { it.id }
             if (history.isNotEmpty()) {
@@ -340,12 +345,22 @@ class MainActivity : Activity() {
                 smallNote("سابقه قیمت ${p.name}:\n$historyText")
             }
         }
+        section("سوابق کاهش موجودی")
+        val movements = stockAdjustments.sortedByDescending { it.id }
+        if (movements.isEmpty()) empty("هنوز موردی برای کاهش موجودی ثبت نشده است.")
+        movements.forEach { movement ->
+            val product = products.firstOrNull { it.id == movement.productId }
+            val kind = if (movement.cashReceived > 0L) "فروش نقدی" else "کاهش عادی / ضایعات"
+            card(product?.name ?: "کالای حذف‌شده", "${qty(movement.quantity)} ${product?.unit ?: "واحد"} • $kind", "${movement.date}\nتوضیح: ${movement.note.ifBlank { "بدون توضیح" }}")
+        }
+        creditSales.sortedByDescending { it.id }.forEach { sale ->
+            card(sale.productName, "${qty(sale.qty)} ${unitOf(sale.productId)} • فروش نسیه به ${sale.customer}", "${sale.date}\nتوضیح: ${sale.note.ifBlank { "بدون توضیح" }}")
+        }
     }
 
     private fun creditPage() {
         section("فروش نسیه به مشتری")
         smallNote("در این بخش فقط فروش اعتباری ثبت می‌شود. با ثبت فروش، موجودی کالا کم و طلب مشتری ثبت می‌شود. دریافت وجه، نقدینگی را افزایش می‌دهد.")
-        action("＋ ثبت فروش نسیه") { creditSaleDialog() }
         action("＋ دریافت پرداخت مشتری") { customerPaymentDialog() }
         section("مانده حساب مشتریان")
         val sales = creditSales.sortedByDescending { it.id }
@@ -648,18 +663,26 @@ class MainActivity : Activity() {
         val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply { if (lastSalePrice > 0L) setText(lastSalePrice.toString()) }
         val paid = input("مبلغ دریافتی نقدی هنگام فروش نسیه (اختیاری)", number = true)
         val saleTotal = text("مبلغ کل فروش: صفر تومان", 17, GREEN, true)
-        val note = input("توضیح (اختیاری؛ مثلاً ضایعات یا مصرف شخصی)")
+        val averageCost = weightedAverageCost(productId)
+        val profitPreview = text("سود ناخالص تقریبی: صفر تومان", 16, GREEN, true)
+        val note = input("توضیح (اختیاری؛ مثلاً علت خروج یا توضیح فروش)")
         box.addView(text("موجودی فعلی: ${qty(current)} ${product.unit}", 18, GREEN, true))
+        box.addView(text("میانگین موزون بهای خرید هر ${product.unit}: ${money(averageCost)} تومان", 14, INK))
         box.addView(quantity); box.addView(text("نوع عملیات", 15, INK, true)); box.addView(saleType)
-        box.addView(customer); box.addView(salePrice); box.addView(saleTotal); box.addView(paid); box.addView(date); box.addView(note)
+        box.addView(customer); box.addView(salePrice); box.addView(saleTotal); box.addView(profitPreview); box.addView(paid); box.addView(date); box.addView(note)
         fun updateVisibility() {
             val mode = saleType.selectedItemPosition
             customer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             salePrice.visibility = if (mode != 0) View.VISIBLE else View.GONE
             saleTotal.visibility = if (mode != 0) View.VISIBLE else View.GONE
+            profitPreview.visibility = if (mode != 0) View.VISIBLE else View.GONE
             paid.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            val total = (parseDouble(quantity.text.toString()) * parseMoney(salePrice.text.toString())).toLong()
+            val q = parseDouble(quantity.text.toString())
+            val total = (q * parseMoney(salePrice.text.toString())).toLong()
             saleTotal.text = "مبلغ کل فروش: ${moneyDigits(total)} تومان"
+            val profit = total - (q * averageCost).toLong()
+            profitPreview.text = "سود ناخالص تقریبی: ${moneyDigits(profit)} تومان"
+            profitPreview.setTextColor(if (profit >= 0L) GREEN else Color.RED)
         }
         saleType.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -677,13 +700,15 @@ class MainActivity : Activity() {
             if (mode != 0 && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
             val total = (q * unitPrice).toLong()
             if (mode == 1) {
-                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim().ifBlank { "فروش نقدی" }, total))
+                val unitCost = weightedAverageCost(productId)
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim().ifBlank { "فروش نقدی" }, total, unitCost))
             } else if (mode == 2) {
                 val customerName = customer.text.toString().trim()
                 val received = parseMoney(paid.text.toString())
                 if (customerName.isBlank()) return@showForm invalid("نام مشتری را وارد کنید")
                 if (received < 0L || received > total) return@showForm invalid("دریافتی اولیه نمی‌تواند از مبلغ کل فروش بیشتر باشد")
-                creditSales.add(CreditSale(id(), customerName, productId, product.name, q, unitPrice, received, date.text.toString().trim()))
+                val unitCost = weightedAverageCost(productId)
+                creditSales.add(CreditSale(id(), customerName, productId, product.name, q, unitPrice, received, date.text.toString().trim(), note.text.toString().trim(), unitCost))
             } else {
                 stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim(), 0L))
             }
@@ -718,17 +743,31 @@ class MainActivity : Activity() {
             val cashTotal = cashRows.sumOf { it.cashReceived }
             val creditTotal = creditRows.sumOf { it.total }
             val qtyTotal = cashRows.sumOf { it.quantity } + creditRows.sumOf { it.qty }
+            val cashCost = cashRows.sumOf { (it.quantity * (if (it.costPrice > 0L) it.costPrice else weightedAverageCost(it.productId))).toLong() }
+            val creditCost = creditRows.sumOf { (it.qty * (if (it.costPrice > 0L) it.costPrice else weightedAverageCost(it.productId))).toLong() }
+            val grossProfit = cashTotal + creditTotal - cashCost - creditCost
             val summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(Color.WHITE, 15, GOLD) }
             summary.addView(text("مجموع فروش: ${moneyDigits(cashTotal + creditTotal)} تومان", 21, GREEN, true))
             summary.addView(text("نقدی: ${moneyDigits(cashTotal)} تومان  |  نسیه: ${moneyDigits(creditTotal)} تومان", 16, INK))
+            summary.addView(text("تعداد فاکتورهای فروش: ${cashRows.size + creditRows.size} مورد", 15, INK))
             summary.addView(text("تعداد کالاهای فروخته‌شده: ${qty(qtyTotal)} واحد", 16, GREEN, true))
+            summary.addView(text("سود ناخالص تقریبی: ${moneyDigits(grossProfit)} تومان", 18, if (grossProfit >= 0) GREEN else Color.RED, true))
+            summary.addView(text("محاسبه سود بر اساس میانگین موزون بهای خرید؛ پیش از کسر هزینه‌های جانبی", 12, INK))
             panel.addView(summary, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             panel.addView(text("فروش نقدی", 18, GREEN, true))
             if (cashRows.isEmpty()) panel.addView(text("فروش نقدی در این بازه ثبت نشده است", 15, INK))
-            cashRows.forEach { a -> panel.addView(text("${a.date} • ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} • ${qty(a.quantity)} واحد • ${moneyDigits(a.cashReceived)} تومان", 15, INK)) }
+            cashRows.forEach { a ->
+                val cost = if (a.costPrice > 0L) a.costPrice else weightedAverageCost(a.productId)
+                val profit = a.cashReceived - (a.quantity * cost).toLong()
+                panel.addView(text("${a.date} • ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} • ${qty(a.quantity)} واحد • فروش ${moneyDigits(a.cashReceived)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}", 14, INK))
+            }
             panel.addView(text("فروش نسیه", 18, GREEN, true))
             if (creditRows.isEmpty()) panel.addView(text("فروش نسیه در این بازه ثبت نشده است", 15, INK))
-            creditRows.forEach { a -> panel.addView(text("${a.date} • ${a.customer} • ${a.productName} • ${qty(a.qty)} واحد • ${moneyDigits(a.total)} تومان", 15, INK)) }
+            creditRows.forEach { a ->
+                val cost = if (a.costPrice > 0L) a.costPrice else weightedAverageCost(a.productId)
+                val profit = a.total - (a.qty * cost).toLong()
+                panel.addView(text("${a.date} • ${a.customer} • ${a.productName} • ${qty(a.qty)} واحد • فروش ${moneyDigits(a.total)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}", 14, INK))
+            }
         }
         period.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -777,6 +816,38 @@ class MainActivity : Activity() {
     private fun saleBalance(saleId: Long): Long { val s = creditSales.firstOrNull { it.id == saleId } ?: return 0; return max(0L, s.debt - customerPayments.filter { it.saleId == saleId }.sumOf { it.amount }) }
     private fun totalReceivable(): Long = creditSales.sumOf { saleBalance(it.id) }
     private fun stockOf(productId: Long): Double = purchases.filter { it.productId == productId }.sumOf { it.qty } - creditSales.filter { it.productId == productId }.sumOf { it.qty } - stockAdjustments.filter { it.productId == productId }.sumOf { it.quantity }
+
+    // Moving weighted-average cost of the stock currently on hand.
+    private fun weightedAverageCost(productId: Long): Long {
+        var remainingQty = 0.0
+        var remainingValue = 0.0
+        val events = mutableListOf<Pair<Long, Any>>()
+        purchases.filter { it.productId == productId }.forEach { events.add(it.id to it) }
+        stockAdjustments.filter { it.productId == productId }.forEach { events.add(it.id to it) }
+        creditSales.filter { it.productId == productId }.forEach { events.add(it.id to it) }
+        events.sortedBy { it.first }.forEach { (_, event) ->
+            when (event) {
+                is Purchase -> {
+                    remainingQty += event.qty
+                    remainingValue += event.total.toDouble()
+                }
+                is StockAdjustment -> {
+                    val used = event.quantity.coerceAtLeast(0.0).coerceAtMost(remainingQty)
+                    val avg = if (remainingQty > 0.0) remainingValue / remainingQty else 0.0
+                    remainingQty -= used
+                    remainingValue = (remainingValue - used * avg).coerceAtLeast(0.0)
+                }
+                is CreditSale -> {
+                    val used = event.qty.coerceAtLeast(0.0).coerceAtMost(remainingQty)
+                    val avg = if (remainingQty > 0.0) remainingValue / remainingQty else 0.0
+                    remainingQty -= used
+                    remainingValue = (remainingValue - used * avg).coerceAtLeast(0.0)
+                }
+            }
+        }
+        return if (remainingQty > 0.0000001) (remainingValue / remainingQty).toLong() else 0L
+    }
+
     private fun unitOf(productId: Long): String = products.firstOrNull { it.id == productId }?.unit ?: "واحد"
 
     private fun saveData() {
@@ -787,9 +858,9 @@ class MainActivity : Activity() {
         putArray("products", products) { JSONObject().put("id", it.id).put("name", it.name).put("unit", it.unit) }
         putArray("purchases", purchases) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("supplierName", it.supplierName).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("purchasePrice", it.purchasePrice).put("salePrice", it.salePrice).put("cashPaid", it.cashPaid).put("date", it.date).put("invoiceId", it.invoiceId) }
         putArray("supplierPayments", supplierPayments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
-        putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date) }
+        putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date).put("note", it.note).put("costPrice", it.costPrice) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
-        putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived) }
+        putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived).put("costPrice", it.costPrice) }
         putArray("otherExpenses", otherExpenses) { JSONObject().put("id", it.id).put("title", it.title).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
@@ -803,9 +874,9 @@ class MainActivity : Activity() {
             for (i in 0 until array("products").length()) { val o = array("products").getJSONObject(i); products.add(Product(o.getLong("id"), o.getString("name"), o.optString("unit", "کیلوگرم"))) }
             for (i in 0 until array("purchases").length()) { val o = array("purchases").getJSONObject(i); purchases.add(Purchase(o.getLong("id"), o.getLong("supplierId"), o.getString("supplierName"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("purchasePrice"), o.getLong("salePrice"), o.getLong("cashPaid"), o.getString("date"), o.optLong("invoiceId", o.getLong("id")))) }
             for (i in 0 until array("supplierPayments").length()) { val o = array("supplierPayments").getJSONObject(i); supplierPayments.add(SupplierPayment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
-            for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"))) }
+            for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"), o.optString("note", ""), o.optLong("costPrice", 0L))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
-            for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L))) }
+            for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L), o.optLong("costPrice", 0L))) }
             for (i in 0 until array("otherExpenses").length()) { val o = array("otherExpenses").getJSONObject(i); otherExpenses.add(OtherExpense(o.getLong("id"), o.optString("title"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
