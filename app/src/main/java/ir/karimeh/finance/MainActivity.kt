@@ -360,16 +360,59 @@ class MainActivity : Activity() {
 
     private fun creditPage() {
         section("فروش نسیه به مشتری")
-        smallNote("در این بخش فقط فروش اعتباری ثبت می‌شود. با ثبت فروش، موجودی کالا کم و طلب مشتری ثبت می‌شود. دریافت وجه، نقدینگی را افزایش می‌دهد.")
-        action("＋ دریافت پرداخت مشتری") { customerPaymentDialog() }
-        section("مانده حساب مشتریان")
-        val sales = creditSales.sortedByDescending { it.id }
-        if (sales.isEmpty()) empty("هنوز فروش نسیه‌ای ثبت نشده است.")
-        sales.forEach { sale ->
-            val balance = saleBalance(sale.id)
-            card(sale.customer, "${sale.productName} • ${qty(sale.qty)} ${unitOf(sale.productId)}", "مبلغ فروش: ${money(sale.total)} | دریافت اولیه: ${money(sale.paidAtSale)} | مانده: ${money(balance)} تومان | ${sale.date}")
-            if (balance > 0) action("دریافت قسط از ${sale.customer}") { customerPaymentDialog(sale.id) }
+        smallNote("تمام خریدهای هر مشتری، حتی اگر در چند روز و چند نوبت انجام شده باشند، در یک حساب نمایش داده می‌شوند. با دریافت وجه، مبلغ به ترتیب از قدیمی‌ترین بدهی همان مشتری کم می‌شود.")
+        action("＋ ثبت فروش نسیه جدید") { creditSaleDialog() }
+        action("＋ دریافت وجه از مشتری") { customerPaymentDialog() }
+        section("حساب یکپارچه مشتریان")
+        val groups = creditSales.groupBy { customerKey(it.customer) }
+            .toList().sortedByDescending { (_, sales) -> sales.maxOfOrNull { it.id } ?: 0L }
+        if (groups.isEmpty()) empty("هنوز فروش نسیه‌ای ثبت نشده است.")
+        groups.forEach { (key, sales) ->
+            val customerName = sales.minByOrNull { it.id }?.customer?.trim().orEmpty()
+            val total = sales.sumOf { it.total }
+            val initialPaid = sales.sumOf { it.paidAtSale }
+            val receivedLater = sales.sumOf { sale -> customerPayments.filter { it.saleId == sale.id }.sumOf { it.amount } }
+            val balance = sales.sumOf { saleBalance(it.id) }
+            card(customerName, "مانده بدهی: ${money(balance)}", "تعداد خریدها: ${sales.size} مورد | جمع خریدها: ${money(total)} تومان\nدریافت هنگام خرید: ${money(initialPaid)} تومان | پرداخت‌های بعدی: ${money(receivedLater)} تومان")
+            action("مشاهده ریز حساب $customerName") { showCustomerAccount(key) }
+            if (balance > 0L) action("＋ دریافت وجه از $customerName") { customerPaymentDialog(key) }
         }
+    }
+
+    private fun customerKey(name: String): String = name.trim()
+        .replace(Regex("\\s+"), " ")
+        .replace('ي', 'ی').replace('ك', 'ک').lowercase(Locale.ROOT)
+
+    private fun showCustomerAccount(key: String) {
+        val sales = creditSales.filter { customerKey(it.customer) == key }.sortedBy { it.id }
+        if (sales.isEmpty()) return toast("حساب مشتری پیدا نشد")
+        val customerName = sales.first().customer.trim()
+        val total = sales.sumOf { it.total }
+        val initialPaid = sales.sumOf { it.paidAtSale }
+        val laterPaid = sales.sumOf { sale -> customerPayments.filter { it.saleId == sale.id }.sumOf { it.amount } }
+        val balance = sales.sumOf { saleBalance(it.id) }
+        val details = buildString {
+            append("مشتری: $customerName\n")
+            append("تعداد خریدها: ${sales.size} مورد\n")
+            append("جمع کل خریدها: ${money(total)} تومان\n")
+            append("دریافت اولیه: ${money(initialPaid)} تومان\n")
+            append("پرداخت‌های بعدی: ${money(laterPaid)} تومان\n")
+            append("مانده بدهی: ${money(balance)} تومان\n\n")
+            append("ریز خریدها و پرداخت‌ها\n")
+            sales.forEachIndexed { index, sale ->
+                append("\n${index + 1}) ${sale.date} | ${sale.productName}\n")
+                append("مقدار: ${qty(sale.qty)} ${unitOf(sale.productId)} | قیمت واحد: ${money(sale.salePrice)} تومان\n")
+                append("مبلغ خرید: ${money(sale.total)} تومان | دریافت اولیه: ${money(sale.paidAtSale)} تومان\n")
+                val payments = customerPayments.filter { it.saleId == sale.id }.sortedBy { it.id }
+                payments.forEach { pay -> append("پرداخت: ${money(pay.amount)} تومان در ${pay.date}${if (pay.note.isBlank()) "" else " | ${pay.note}"}\n") }
+                append("مانده این خرید: ${money(saleBalance(sale.id))} تومان\n")
+                if (sale.note.isNotBlank()) append("توضیح: ${sale.note}\n")
+            }
+        }
+        AlertDialog.Builder(this).setTitle("ریز حساب $customerName")
+            .setMessage(details).setPositiveButton("بستن", null)
+            .setNeutralButton("دریافت وجه") { _, _ -> if (balance > 0L) customerPaymentDialog(key) else toast("این حساب تسویه شده است") }
+            .show()
     }
 
     private fun expensesPage() {
@@ -793,20 +836,47 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun customerPaymentDialog(saleId: Long? = null) {
-        val eligible = creditSales.filter { saleBalance(it.id) > 0 }
-        if (eligible.isEmpty()) return toast("طلب باز از مشتری وجود ندارد")
+    private fun customerPaymentDialog(customerKeyFilter: String? = null) {
+        val customers = creditSales.groupBy { customerKey(it.customer) }
+            .mapValues { (_, sales) -> sales.sumOf { saleBalance(it.id) } }
+            .filter { it.value > 0L }
+            .toList().sortedBy { (key, _) ->
+                creditSales.firstOrNull { customerKey(it.customer) == key }?.id ?: Long.MAX_VALUE
+            }
+        if (customers.isEmpty()) return toast("طلب باز از مشتری وجود ندارد")
+        val selectedCustomers = if (customerKeyFilter == null) customers else customers.filter { it.first == customerKeyFilter }
+        if (selectedCustomers.isEmpty()) return toast("این مشتری بدهی باز ندارد")
         val box = formBox()
         val date = input("تاریخ دریافت (شمسی)").apply { setText(today()) }
-        val labels = eligible.map { "${it.customer} • ${it.productName} • مانده ${money(saleBalance(it.id))}" }
-        val spinner = Spinner(this).apply { adapter = adapter(labels); if (saleId != null) setSelection(eligible.indexOfFirst { it.id == saleId }.coerceAtLeast(0)) }
-        val amount = input("مبلغ دریافتی به تومان", number = true); val note = input("توضیحات (اختیاری)")
+        val labels = selectedCustomers.map { (key, balance) ->
+            val name = creditSales.first { customerKey(it.customer) == key }.customer.trim()
+            "$name • مانده کل ${money(balance)} تومان"
+        }
+        val spinner = Spinner(this).apply { adapter = adapter(labels) }
+        val amount = input("مبلغ دریافتی به تومان", number = true)
+        val note = input("توضیحات (اختیاری)")
         box.addView(date); box.addView(spinner); box.addView(amount); addLiveWords(box, amount); box.addView(note)
         showForm("دریافت از مشتری", box) {
-            val sale = eligible.getOrNull(spinner.selectedItemPosition) ?: return@showForm
-            val v = parseMoney(amount.text.toString()); val balance = saleBalance(sale.id)
-            if (v <= 0 || v > balance) return@showForm invalid("مبلغ باید بیشتر از صفر و حداکثر برابر مانده طلب (${money(balance)}) باشد")
-            customerPayments.add(CustomerPayment(id(), sale.id, v, date.text.toString().trim(), note.text.toString())); saveData(); showPage("credit"); toast("دریافت مشتری ثبت شد")
+            val selected = selectedCustomers.getOrNull(spinner.selectedItemPosition) ?: return@showForm
+            val key = selected.first
+            val v = parseMoney(amount.text.toString())
+            val balance = creditSales.filter { customerKey(it.customer) == key }.sumOf { saleBalance(it.id) }
+            if (v <= 0L || v > balance) return@showForm invalid("مبلغ باید بیشتر از صفر و حداکثر برابر مانده کل مشتری (${money(balance)}) باشد")
+
+            var remaining = v
+            val oldestOpenSales = creditSales.filter { customerKey(it.customer) == key }
+                .sortedBy { it.id }
+            oldestOpenSales.forEach { sale ->
+                if (remaining > 0L) {
+                    val due = saleBalance(sale.id)
+                    val allocated = minOf(remaining, due)
+                    if (allocated > 0L) {
+                        customerPayments.add(CustomerPayment(id(), sale.id, allocated, date.text.toString().trim(), note.text.toString().trim()))
+                        remaining -= allocated
+                    }
+                }
+            }
+            saveData(); showPage("credit"); toast("دریافت مشتری ثبت و از قدیمی‌ترین بدهی‌های او کسر شد")
         }
     }
 
