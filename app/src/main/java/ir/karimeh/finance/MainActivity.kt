@@ -762,8 +762,17 @@ class MainActivity : Activity() {
 
     private fun salesPage() {
         section("گزارش فروش")
-        smallNote("فروش‌های نقدی و نسیه‌ای که از قسمت کاهش موجودی ثبت می‌شوند، خودکار در این گزارش قرار می‌گیرند.")
-        val period = Spinner(this).apply { adapter = adapter(listOf("فروش روزانه", "فروش هفتگی", "فروش ماهانه")) }
+        smallNote("فروش‌های نقدی و نسیه‌ای در این بخش نمایش داده می‌شوند. برای اصلاح یا حذف هر فروش از دکمه‌های همان ردیف استفاده کن.")
+        action("＋ ثبت ضایعات کالا") { wasteDialog() }
+        section("سوابق ضایعات")
+        val wastes = stockAdjustments.filter { it.note.startsWith("ضایعات:") }.sortedByDescending { it.id }
+        if (wastes.isEmpty()) empty("هنوز ضایعاتی ثبت نشده است.")
+        wastes.forEach { w ->
+            val pName = products.firstOrNull { it.id == w.productId }?.name ?: "کالای حذف‌شده"
+            card(pName, "${qty(w.quantity)} ${unitOf(w.productId)}", "${w.date} • ${w.note.removePrefix("ضایعات:").trim()} • ارزش تقریبی: ${moneyDigits((w.quantity * w.costPrice).toLong())} تومان")
+        }
+        section("گزارش فروش")
+        val period = Spinner(this).apply { adapter = adapter(listOf("همه فروش‌ها", "فروش روزانه", "فروش هفتگی", "فروش ماهانه")); setSelection(0) }
         content.addView(period, LinearLayout.LayoutParams(-1, dp(52)))
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(panel)
@@ -776,8 +785,9 @@ class MainActivity : Activity() {
                 val p = d.split('/', '-')
                 if (p.size < 3) return false
                 return when (mode) {
-                    0 -> d == today()
-                    1 -> p[0] == year && p[1] == month && ((p[2].toIntOrNull() ?: 0) - 1) / 7 == ((day.toIntOrNull() ?: 1) - 1) / 7
+                    0 -> true
+                    1 -> d == today()
+                    2 -> p[0] == year && p[1] == month && ((p[2].toIntOrNull() ?: 0) - 1) / 7 == ((day.toIntOrNull() ?: 1) - 1) / 7
                     else -> p[0] == year && p[1] == month
                 }
             }
@@ -802,14 +812,26 @@ class MainActivity : Activity() {
             cashRows.forEach { a ->
                 val cost = if (a.costPrice > 0L) a.costPrice else weightedAverageCost(a.productId)
                 val profit = a.cashReceived - (a.quantity * cost).toLong()
-                panel.addView(text("${a.date} • ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} • ${qty(a.quantity)} واحد • فروش ${moneyDigits(a.cashReceived)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}", 14, INK))
+                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(Color.WHITE, 12, 0xFFE8E2D6.toInt()) }
+                row.addView(text("${a.date} • ${products.firstOrNull { it.id == a.productId }?.name ?: "کالا"} • ${qty(a.quantity)} واحد • فروش ${moneyDigits(a.cashReceived)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}", 14, INK))
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val edit = TextView(this).apply { text = "ویرایش"; gravity = Gravity.CENTER; setTextColor(GREEN); setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { editCashSaleDialog(a) } }
+                val delete = TextView(this).apply { text = "حذف فروش"; gravity = Gravity.CENTER; setTextColor(Color.RED); setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { deleteCashSale(a) } }
+                actions.addView(edit, LinearLayout.LayoutParams(0, -2, 1f)); actions.addView(delete, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(actions)
+                panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
             }
             panel.addView(text("فروش نسیه", 18, GREEN, true))
             if (creditRows.isEmpty()) panel.addView(text("فروش نسیه در این بازه ثبت نشده است", 15, INK))
             creditRows.forEach { a ->
                 val cost = if (a.costPrice > 0L) a.costPrice else weightedAverageCost(a.productId)
                 val profit = a.total - (a.qty * cost).toLong()
-                panel.addView(text("${a.date} • ${a.customer} • ${a.productName} • ${qty(a.qty)} واحد • فروش ${moneyDigits(a.total)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}", 14, INK))
+                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(Color.WHITE, 12, 0xFFE8E2D6.toInt()) }
+                row.addView(text("${a.date} • ${a.customer} • ${a.productName} • ${qty(a.qty)} واحد • فروش ${moneyDigits(a.total)} تومان • سود ${moneyDigits(profit)} تومان\nتوضیح: ${a.note.ifBlank { "بدون توضیح" }}\nمانده این فروش: ${moneyDigits(saleBalance(a.id))} تومان", 14, INK))
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val edit = TextView(this).apply { text = "ویرایش"; gravity = Gravity.CENTER; setTextColor(GREEN); setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { editCreditSaleDialog(a) } }
+                val delete = TextView(this).apply { text = "حذف فروش"; gravity = Gravity.CENTER; setTextColor(Color.RED); setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { deleteCreditSale(a) } }
+                actions.addView(edit, LinearLayout.LayoutParams(0, -2, 1f)); actions.addView(delete, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(actions)
+                panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
             }
         }
         period.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -817,6 +839,95 @@ class MainActivity : Activity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) = refresh()
         }
         refresh()
+    }
+
+    private fun wasteDialog() {
+        if (products.isEmpty()) return toast("ابتدا کالا ثبت کن")
+        val box = formBox()
+        val spinner = Spinner(this).apply { adapter = adapter(products.map { "${it.name} • موجودی ${qty(stockOf(it.id))} ${it.unit}" }) }
+        val quantity = input("مقدار ضایعات", decimal = true)
+        val date = input("تاریخ ضایعات (شمسی)").apply { setText(today()) }
+        val reason = input("علت ضایعات (مثلاً خرابی، شکستگی یا فساد)")
+        box.addView(spinner); box.addView(quantity); box.addView(date); box.addView(reason)
+        showForm("ثبت ضایعات کالا", box) {
+            val p = products.getOrNull(spinner.selectedItemPosition) ?: return@showForm
+            val q = parseDouble(quantity.text.toString())
+            val available = stockOf(p.id)
+            if (q <= 0.0 || q > available) return@showForm invalid("مقدار ضایعات باید بیشتر از صفر و حداکثر ${qty(available)} ${p.unit} باشد")
+            val cost = weightedAverageCost(p.id)
+            val why = reason.text.toString().trim().ifBlank { "بدون توضیح" }
+            stockAdjustments.add(StockAdjustment(id(), p.id, q, date.text.toString().trim(), "ضایعات: $why", 0L, cost))
+            saveData(); showPage("sales"); toast("ضایعات ثبت شد و از موجودی کسر شد")
+        }
+    }
+
+    private fun editCashSaleDialog(old: StockAdjustment) {
+        if (products.isEmpty()) return toast("کالایی برای انتخاب وجود ندارد")
+        val box = formBox()
+        val spinner = Spinner(this).apply { adapter = adapter(products.map { it.name }); setSelection(products.indexOfFirst { it.id == old.productId }.coerceAtLeast(0)) }
+        val quantity = input("مقدار فروش", decimal = true).apply { setText(old.quantity.toString()) }
+        val price = input("قیمت فروش هر واحد", number = true).apply { setText(if (old.quantity > 0) (old.cashReceived / old.quantity).toLong().toString() else "0") }
+        val date = input("تاریخ فروش (شمسی)").apply { setText(old.date) }
+        val note = input("توضیحات").apply { setText(old.note) }
+        listOf(spinner, quantity, price, date, note).forEach { box.addView(it) }
+        showForm("ویرایش فروش نقدی", box) {
+            val p = products.getOrNull(spinner.selectedItemPosition) ?: return@showForm
+            val q = parseDouble(quantity.text.toString()); val unitPrice = parseMoney(price.text.toString())
+            val available = stockOf(p.id) + if (p.id == old.productId) old.quantity else 0.0
+            if (q <= 0.0 || q > available) return@showForm invalid("موجودی کافی نیست؛ حداکثر قابل فروش ${qty(available)} ${p.unit} است")
+            if (unitPrice <= 0L) return@showForm invalid("قیمت فروش باید بیشتر از صفر باشد")
+            val index = stockAdjustments.indexOfFirst { it.id == old.id }
+            if (index < 0) return@showForm
+            stockAdjustments[index] = old.copy(productId = p.id, quantity = q, date = date.text.toString().trim(), note = note.text.toString().trim(), cashReceived = (q * unitPrice).toLong(), costPrice = if (p.id == old.productId) old.costPrice else weightedAverageCost(p.id))
+            saveData(); showPage("sales"); toast("فروش نقدی اصلاح شد")
+        }
+    }
+
+    private fun editCreditSaleDialog(old: CreditSale) {
+        if (products.isEmpty()) return toast("کالایی برای انتخاب وجود ندارد")
+        val box = formBox()
+        val customer = input("نام مشتری").apply { setText(old.customer) }
+        val spinner = Spinner(this).apply { adapter = adapter(products.map { it.name }); setSelection(products.indexOfFirst { it.id == old.productId }.coerceAtLeast(0)) }
+        val quantity = input("مقدار فروش نسیه", decimal = true).apply { setText(old.qty.toString()) }
+        val price = input("قیمت فروش هر واحد", number = true).apply { setText(old.salePrice.toString()) }
+        val paid = input("دریافت نقدی هنگام فروش", number = true).apply { setText(old.paidAtSale.toString()) }
+        val date = input("تاریخ فروش (شمسی)").apply { setText(old.date) }
+        val note = input("توضیحات").apply { setText(old.note) }
+        listOf(customer, spinner, quantity, price, paid, date, note).forEach { box.addView(it) }
+        showForm("ویرایش فروش نسیه", box) {
+            val p = products.getOrNull(spinner.selectedItemPosition) ?: return@showForm
+            val cn = customer.text.toString().trim(); val q = parseDouble(quantity.text.toString()); val unitPrice = parseMoney(price.text.toString()); val received = parseMoney(paid.text.toString())
+            if (cn.isBlank() || q <= 0.0 || unitPrice <= 0L || received < 0L) return@showForm invalid("نام مشتری، مقدار و قیمت را بررسی کن")
+            val total = (q * unitPrice).toLong()
+            val linkedPayments = customerPayments.filter { it.saleId == old.id }.sumOf { it.amount }
+            if (received + linkedPayments > total) return@showForm invalid("دریافت اولیه به‌علاوه پرداخت‌های قبلی (${moneyDigits(received + linkedPayments)}) از مبلغ فروش جدید بیشتر است؛ پرداخت‌های قبلی حفظ می‌شوند")
+            val available = stockOf(p.id) + if (p.id == old.productId) old.qty else 0.0
+            if (q > available) return@showForm invalid("موجودی کافی نیست؛ حداکثر ${qty(available)} ${p.unit} قابل فروش است")
+            val index = creditSales.indexOfFirst { it.id == old.id }; if (index < 0) return@showForm
+            creditSales[index] = old.copy(customer = cn, productId = p.id, productName = p.name, qty = q, salePrice = unitPrice, paidAtSale = received, date = date.text.toString().trim(), note = note.text.toString().trim(), costPrice = if (p.id == old.productId) old.costPrice else weightedAverageCost(p.id))
+            saveData(); showPage("sales"); toast("فروش نسیه اصلاح شد؛ پرداخت‌های قبلی حفظ شدند")
+        }
+    }
+
+    private fun deleteCashSale(sale: StockAdjustment) {
+        AlertDialog.Builder(this).setTitle("حذف فروش نقدی")
+            .setMessage("این فروش حذف می‌شود، موجودی کالا برمی‌گردد و مبلغ ثبت‌شده از صندوق کسر خواهد شد. ادامه می‌دهی؟")
+            .setNegativeButton("انصراف", null).setPositiveButton("حذف فروش") { _, _ ->
+                stockAdjustments.removeAll { it.id == sale.id }; saveData(); showPage("sales"); toast("فروش حذف شد و حساب‌ها اصلاح شدند")
+            }.show()
+    }
+
+    private fun deleteCreditSale(sale: CreditSale) {
+        val payments = customerPayments.filter { it.saleId == sale.id }
+        val warning = if (payments.isNotEmpty() || sale.paidAtSale > 0L) {
+            "برای این فروش مبلغ ${moneyDigits(sale.paidAtSale + payments.sumOf { it.amount })} تومان دریافت ثبت شده است. با حذف، این دریافت‌ها نیز از حساب صندوق حذف می‌شوند. اگر پول واقعاً دریافت شده، حذف فروش باعث مغایرت صندوق می‌شود. مطمئنی؟"
+        } else "این فروش حذف می‌شود، موجودی کالا برمی‌گردد و بدهی مشتری اصلاح می‌شود. ادامه می‌دهی؟"
+        AlertDialog.Builder(this).setTitle("حذف فروش نسیه").setMessage(warning)
+            .setNegativeButton("انصراف", null).setPositiveButton("حذف فروش") { _, _ ->
+                customerPayments.removeAll { it.saleId == sale.id }
+                creditSales.removeAll { it.id == sale.id }
+                saveData(); showPage("sales"); toast("فروش حذف شد و حساب‌ها اصلاح شدند")
+            }.show()
     }
 
     private fun creditSaleDialog() {
