@@ -350,7 +350,7 @@ class MainActivity : Activity() {
         if (movements.isEmpty()) empty("هنوز موردی برای کاهش موجودی ثبت نشده است.")
         movements.forEach { movement ->
             val product = products.firstOrNull { it.id == movement.productId }
-            val kind = if (movement.cashReceived > 0L) "فروش نقدی" else "کاهش عادی / ضایعات"
+            val kind = when { movement.cashReceived > 0L -> "فروش نقدی"; movement.note.startsWith("ضایعات:") -> "ضایعات"; else -> "کاهش عادی موجودی" }
             card(product?.name ?: "کالای حذف‌شده", "${qty(movement.quantity)} ${product?.unit ?: "واحد"} • $kind", "${movement.date}\nتوضیح: ${movement.note.ifBlank { "بدون توضیح" }}")
         }
         creditSales.sortedByDescending { it.id }.forEach { sale ->
@@ -700,7 +700,10 @@ class MainActivity : Activity() {
         val current = stockOf(productId)
         val quantity = input("مقدار کاهشی به ${product.unit}", decimal = true)
         val date = input("تاریخ (شمسی)").apply { setText(today()) }
-        val saleType = Spinner(this).apply { adapter = adapter(listOf("کاهش عادی موجودی / ضایعات", "فروش نقدی", "فروش نسیه")) }
+        val saleType = Spinner(this).apply {
+            adapter = adapter(listOf("کاهش عادی موجودی", "ثبت ضایعات", "فروش نقدی", "فروش نسیه"))
+            setSelection(0)
+        }
         val customer = input("نام مشتری (برای فروش نسیه)")
         val lastSalePrice = purchases.lastOrNull { it.productId == productId }?.salePrice ?: 0L
         val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply { if (lastSalePrice > 0L) setText(lastSalePrice.toString()) }
@@ -708,18 +711,18 @@ class MainActivity : Activity() {
         val saleTotal = text("مبلغ کل فروش: صفر تومان", 17, GREEN, true)
         val averageCost = weightedAverageCost(productId)
         val profitPreview = text("سود ناخالص تقریبی: صفر تومان", 16, GREEN, true)
-        val note = input("توضیح (اختیاری؛ مثلاً علت خروج یا توضیح فروش)")
+        val note = input("توضیح یا علت (برای ضایعات، علت خرابی و...) ")
         box.addView(text("موجودی فعلی: ${qty(current)} ${product.unit}", 18, GREEN, true))
         box.addView(text("میانگین موزون بهای خرید هر ${product.unit}: ${money(averageCost)} تومان", 14, INK))
         box.addView(quantity); box.addView(text("نوع عملیات", 15, INK, true)); box.addView(saleType)
         box.addView(customer); box.addView(salePrice); box.addView(saleTotal); box.addView(profitPreview); box.addView(paid); box.addView(date); box.addView(note)
         fun updateVisibility() {
             val mode = saleType.selectedItemPosition
-            customer.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            salePrice.visibility = if (mode != 0) View.VISIBLE else View.GONE
-            saleTotal.visibility = if (mode != 0) View.VISIBLE else View.GONE
-            profitPreview.visibility = if (mode != 0) View.VISIBLE else View.GONE
-            paid.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            customer.visibility = if (mode == 3) View.VISIBLE else View.GONE
+            salePrice.visibility = if (mode >= 2) View.VISIBLE else View.GONE
+            saleTotal.visibility = if (mode >= 2) View.VISIBLE else View.GONE
+            profitPreview.visibility = if (mode >= 2) View.VISIBLE else View.GONE
+            paid.visibility = if (mode == 3) View.VISIBLE else View.GONE
             val q = parseDouble(quantity.text.toString())
             val total = (q * parseMoney(salePrice.text.toString())).toLong()
             saleTotal.text = "مبلغ کل فروش: ${moneyDigits(total)} تومان"
@@ -739,24 +742,34 @@ class MainActivity : Activity() {
             val q = parseDouble(quantity.text.toString())
             if (q <= 0 || q > current) return@showForm invalid("مقدار باید بیشتر از صفر و حداکثر ${qty(current)} باشد")
             val mode = saleType.selectedItemPosition
-            val unitPrice = if (mode != 0) parseMoney(salePrice.text.toString()) else 0L
-            if (mode != 0 && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
+            val unitPrice = if (mode >= 2) parseMoney(salePrice.text.toString()) else 0L
+            if (mode >= 2 && unitPrice <= 0L) return@showForm invalid("قیمت فروش هر واحد را وارد کنید")
             val total = (q * unitPrice).toLong()
-            if (mode == 1) {
+            val description = note.text.toString().trim()
+            if (mode == 2) {
                 val unitCost = weightedAverageCost(productId)
-                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim().ifBlank { "فروش نقدی" }, total, unitCost))
-            } else if (mode == 2) {
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), description.ifBlank { "فروش نقدی" }, total, unitCost))
+            } else if (mode == 3) {
                 val customerName = customer.text.toString().trim()
                 val received = parseMoney(paid.text.toString())
                 if (customerName.isBlank()) return@showForm invalid("نام مشتری را وارد کنید")
                 if (received < 0L || received > total) return@showForm invalid("دریافتی اولیه نمی‌تواند از مبلغ کل فروش بیشتر باشد")
                 val unitCost = weightedAverageCost(productId)
-                creditSales.add(CreditSale(id(), customerName, productId, product.name, q, unitPrice, received, date.text.toString().trim(), note.text.toString().trim(), unitCost))
+                creditSales.add(CreditSale(id(), customerName, productId, product.name, q, unitPrice, received, date.text.toString().trim(), description, unitCost))
+            } else if (mode == 1) {
+                val cost = weightedAverageCost(productId)
+                val why = description.ifBlank { "بدون توضیح" }
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), "ضایعات: $why", 0L, cost))
             } else {
-                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), note.text.toString().trim(), 0L))
+                stockAdjustments.add(StockAdjustment(id(), productId, q, date.text.toString().trim(), description.ifBlank { "کاهش عادی موجودی" }, 0L, 0L))
             }
             saveData(); showPage(if (page == "home") "home" else "inventory")
-            toast(when (mode) { 1 -> "فروش نقدی ثبت شد و ${moneyDigits(total)} تومان به موجودی نقد اضافه شد"; 2 -> "فروش نسیه ثبت شد؛ موجودی کم و طلب مشتری ثبت شد"; else -> "موجودی کالا کاهش یافت" })
+            toast(when (mode) {
+                1 -> "ضایعات ثبت شد و از موجودی کسر شد"
+                2 -> "فروش نقدی ثبت شد و ${moneyDigits(total)} تومان به موجودی نقد اضافه شد"
+                3 -> "فروش نسیه ثبت شد؛ موجودی کم و طلب مشتری ثبت شد"
+                else -> "کاهش عادی موجودی ثبت شد"
+            })
         }
     }
 
