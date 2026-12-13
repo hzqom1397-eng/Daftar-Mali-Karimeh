@@ -804,7 +804,7 @@ class MainActivity : Activity() {
             adapter = adapter(listOf("کاهش عادی موجودی", "ثبت ضایعات", "فروش نقدی", "فروش نسیه"))
             setSelection(0)
         }
-        val customer = input("نام مشتری (برای فروش نسیه)")
+        val customer = customerInput("نام مشتری (برای فروش نسیه)")
         val lastSalePrice = purchases.lastOrNull { it.productId == productId }?.salePrice ?: 0L
         val salePrice = input("قیمت فروش هر ${product.unit} به تومان", number = true).apply { if (lastSalePrice > 0L) setText(lastSalePrice.toString()) }
         val paid = input("مبلغ دریافتی نقدی هنگام فروش نسیه (اختیاری)", number = true)
@@ -999,7 +999,7 @@ class MainActivity : Activity() {
     private fun editCreditSaleDialog(old: CreditSale) {
         if (products.isEmpty()) return toast("کالایی برای انتخاب وجود ندارد")
         val box = formBox()
-        val customer = input("نام مشتری").apply { setText(old.customer) }
+        val customer = customerInput("نام مشتری").apply { setText(old.customer, false) }
         val spinner = Spinner(this).apply { adapter = adapter(products.map { it.name }); setSelection(products.indexOfFirst { it.id == old.productId }.coerceAtLeast(0)) }
         val quantity = input("مقدار فروش نسیه", decimal = true).apply { setText(old.qty.toString()) }
         val price = input("قیمت فروش هر واحد", number = true).apply { setText(old.salePrice.toString()) }
@@ -1045,7 +1045,7 @@ class MainActivity : Activity() {
 
     private fun creditSaleDialog() {
         if (products.isEmpty()) return toast("ابتدا کالا را با ثبت خرید وارد موجودی کنید")
-        val box = formBox(); val date = input("تاریخ فروش (شمسی)").apply { setText(today()) }; val customer = input("نام مشتری"); val choices = products.map { it.name }
+        val box = formBox(); val date = input("تاریخ فروش (شمسی)").apply { setText(today()) }; val customer = customerInput("نام مشتری"); val choices = products.map { it.name }
         val productSpinner = Spinner(this).apply { adapter = adapter(choices) }
         val quantity = input("مقدار فروش نسیه", decimal = true); val price = input("قیمت فروش هر واحد به تومان", number = true); val paid = input("دریافت نقدی هنگام فروش (اختیاری)", number = true)
         listOf(date, customer, productSpinner, quantity, price, paid).forEach { box.addView(it) }
@@ -1241,6 +1241,22 @@ class MainActivity : Activity() {
     }
     private fun invalid(message: String) { keepFormOpen = true; AlertDialog.Builder(this).setMessage(message).setPositiveButton("متوجه شدم", null).show() }
     private fun formBox() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+    // پیشنهاد نام مشتریان ثبت‌شده قبلی هنگام تایپ در فروش نسیه
+    private fun customerInput(hintText: String): AutoCompleteTextView = AutoCompleteTextView(this).apply {
+        hint = hintText
+        textSize = 19f
+        setTextColor(INK)
+        setHintTextColor(0xFF858B86.toInt())
+        gravity = Gravity.RIGHT
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        threshold = 1
+        val savedNames = creditSales.asReversed().map { it.customer.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+        setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, savedNames))
+        setOnClickListener { if (adapter != null && adapter.count > 0) showDropDown() }
+        layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) }
+    }
     private fun input(hintText: String, number: Boolean = false, decimal: Boolean = false): EditText = EditText(this).apply {
         hint = hintText; textSize = 19f; setTextColor(INK); setHintTextColor(0xFF858B86.toInt()); gravity = Gravity.RIGHT
         inputType = when { decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; number -> InputType.TYPE_CLASS_NUMBER; else -> InputType.TYPE_CLASS_TEXT }
