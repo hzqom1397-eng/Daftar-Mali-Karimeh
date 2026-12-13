@@ -48,6 +48,11 @@ private data class CreditSale(
 ) { val total: Long get() = (qty * salePrice).toLong(); val debt: Long get() = total - paidAtSale }
 private data class CustomerPayment(val id: Long, val saleId: Long, val amount: Long, val date: String, val note: String)
 private data class OtherExpense(val id: Long, val title: String, val amount: Long, val date: String, val note: String)
+private data class NeedItem(
+    val id: Long, val name: String, val quantity: Double, val unit: String,
+    val note: String, val priority: String, val sourceProductId: Long = 0L,
+    val done: Boolean = false
+)
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
@@ -60,6 +65,7 @@ class MainActivity : Activity() {
     private val customerPayments = mutableListOf<CustomerPayment>()
     private val stockAdjustments = mutableListOf<StockAdjustment>()
     private val otherExpenses = mutableListOf<OtherExpense>()
+    private val needItems = mutableListOf<NeedItem>()
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var nav: LinearLayout
@@ -125,7 +131,7 @@ class MainActivity : Activity() {
         nav.removeAllViews()
         val items = listOf("home" to "خانه", "purchase" to "خرید", "sales" to "فروش", "more" to "بیشتر")
         items.forEach { (key, title) ->
-            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory", "expenses"))
+            val selected = page == key || (key == "more" && page in listOf("suppliers", "credit", "reports", "inventory", "expenses", "needs"))
             val b = TextView(this).apply {
                 text = title; gravity = Gravity.CENTER; textSize = 13f
                 setTextColor(if (selected) Color.WHITE else GREEN)
@@ -142,19 +148,21 @@ class MainActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val labels = arrayOf("ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "طلب از مشتریان", "سایر هزینه‌ها", "گزارش‌ها")
+        val labels = arrayOf("لیست اقلام موردنیاز فروشگاه", "ثبت آورده / پول نقد فروشگاه", "حساب تأمین‌کنندگان", "طلب از مشتریان", "سایر هزینه‌ها", "گزارش‌ها")
         AlertDialog.Builder(this).setTitle("بخش‌های برنامه").setItems(labels) { _, which ->
             when (which) {
-                0 -> capitalDialog()
-                1 -> showPage("suppliers")
-                2 -> showPage("credit")
-                3 -> showPage("expenses")
-                4 -> showPage("reports")
+                0 -> showPage("needs")
+                1 -> capitalDialog()
+                2 -> showPage("suppliers")
+                3 -> showPage("credit")
+                4 -> showPage("expenses")
+                5 -> showPage("reports")
             }
         }.show()
     }
 
     private fun showPage(which: String) {
+        syncAutomaticNeedItems()
         page = which; buildNav(); content.removeAllViews()
         when (which) {
             "home" -> homePage()
@@ -164,6 +172,7 @@ class MainActivity : Activity() {
             "credit" -> creditPage()
             "reports" -> reportsPage()
             "expenses" -> expensesPage()
+            "needs" -> needsPage()
             "sales" -> salesPage()
         }
     }
@@ -664,6 +673,97 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun syncAutomaticNeedItems() {
+        var changed = false
+        // When a previously stocked product is replenished, clear its automatic restock reminder.
+        val replenishedIds = products.filter { stockOf(it.id) > 0.0000001 }.map { it.id }.toSet()
+        if (needItems.removeAll { it.sourceProductId != 0L && it.sourceProductId in replenishedIds }) changed = true
+        // Products that had at least one purchase and are now out of stock are added automatically.
+        products.filter { product ->
+            purchases.any { it.productId == product.id } && stockOf(product.id) <= 0.0000001
+        }.forEach { product ->
+            if (needItems.none { it.sourceProductId == product.id }) {
+                needItems.add(NeedItem(id(), product.name, 0.0, product.unit,
+                    "موجودی کالا به صفر رسیده است", "ضروری", product.id, false))
+                changed = true
+            }
+        }
+        if (changed) saveData()
+    }
+
+    private fun needsPage() {
+        section("لیست اقلام موردنیاز فروشگاه")
+        smallNote("کالاهایی که موجودی‌شان به صفر برسد خودکار به این فهرست اضافه می‌شوند. با ثبت خرید و افزایش موجودی، یادآور خودکار آن کالا از فهرست فعال خارج می‌شود. کالاهای جدید را هم می‌توانی دستی اضافه کنی.")
+        action("＋ افزودن کالای جدید به لیست خرید") { needItemDialog() }
+        val active = needItems.filter { !it.done }.sortedWith(compareBy<NeedItem> { if (it.priority == "ضروری") 0 else 1 }.thenBy { it.id })
+        section("اقلامی که باید تهیه شوند (${active.size})")
+        if (active.isEmpty()) empty("فعلاً کالای موردنیازی ثبت نشده است.")
+        active.forEach { item ->
+            val source = if (item.sourceProductId == 0L) "افزوده‌شده توسط شما" else "اتمام موجودی خودکار"
+            card(item.name, if (item.quantity > 0.0) "مقدار موردنیاز: ${qty(item.quantity)} ${item.unit}" else "مقدار خرید هنوز مشخص نشده • ${item.unit}", "$source • اولویت: ${item.priority}${if (item.note.isNotBlank()) "\n${item.note}" else ""}")
+            action("ویرایش ${item.name}") { needItemDialog(item) }
+            action("✓ تهیه شد: ${item.name}") {
+                val index = needItems.indexOfFirst { it.id == item.id }
+                if (index >= 0) needItems[index] = needItems[index].copy(done = true)
+                saveData(); showPage("needs"); toast("این قلم به سوابق اقلام تهیه‌شده منتقل شد")
+            }
+            action("حذف از لیست: ${item.name}") {
+                AlertDialog.Builder(this).setTitle("حذف قلم").setMessage("«${item.name}» از لیست اقلام موردنیاز حذف شود؟")
+                    .setNegativeButton("انصراف", null).setPositiveButton("حذف / نادیده‌گرفتن") { _, _ ->
+                        if (item.sourceProductId != 0L) {
+                            val index = needItems.indexOfFirst { it.id == item.id }
+                            if (index >= 0) needItems[index] = needItems[index].copy(done = true)
+                        } else {
+                            needItems.removeAll { it.id == item.id }
+                        }
+                        saveData(); showPage("needs")
+                    }.show()
+            }
+        }
+        val completed = needItems.filter { it.done }.sortedByDescending { it.id }
+        section("سوابق اقلام تهیه‌شده (${completed.size})")
+        if (completed.isEmpty()) empty("هنوز قلمی به‌عنوان تهیه‌شده علامت‌گذاری نشده است.")
+        completed.forEach { item ->
+            card(item.name, "تهیه‌شده", if (item.sourceProductId == 0L) "ثبت دستی" else "یادآور اتمام موجودی")
+            action("بازگرداندن به لیست خرید: ${item.name}") {
+                val index = needItems.indexOfFirst { it.id == item.id }
+                if (index >= 0) needItems[index] = needItems[index].copy(done = false)
+                saveData(); showPage("needs")
+            }
+        }
+    }
+
+    private fun needItemDialog(existing: NeedItem? = null) {
+        val box = formBox()
+        val name = input("نام کالا").apply { setText(existing?.name.orEmpty()) }
+        val quantity = input("مقدار موردنیاز (اختیاری)", decimal = true).apply {
+            if (existing != null && existing.quantity > 0.0) setText(qty(existing.quantity))
+        }
+        val units = listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")
+        val unit = Spinner(this).apply { adapter = adapter(units) }
+        val selectedUnit = units.indexOf(existing?.unit).takeIf { it >= 0 } ?: 0
+        unit.setSelection(selectedUnit)
+        val priority = Spinner(this).apply { adapter = adapter(listOf("ضروری", "معمولی")); setSelection(if (existing?.priority == "معمولی") 1 else 0) }
+        val note = input("توضیحات (اختیاری)").apply { setText(existing?.note.orEmpty()) }
+        box.addView(name); box.addView(quantity); box.addView(text("واحد کالا", 15, INK, true)); box.addView(unit)
+        box.addView(text("اولویت خرید", 15, INK, true)); box.addView(priority); box.addView(note)
+        showForm(if (existing == null) "افزودن قلم موردنیاز" else "ویرایش قلم موردنیاز", box) {
+            val n = name.text.toString().trim()
+            val q = parseDouble(quantity.text.toString())
+            if (n.isBlank()) return@showForm invalid("نام کالا را وارد کن")
+            if (q < 0.0) return@showForm invalid("مقدار نمی‌تواند منفی باشد")
+            val saved = NeedItem(
+                existing?.id ?: id(), n, q, unit.selectedItem.toString(), note.text.toString().trim(),
+                priority.selectedItem.toString(), existing?.sourceProductId ?: 0L, false
+            )
+            if (existing == null) needItems.add(saved) else {
+                val index = needItems.indexOfFirst { it.id == existing.id }
+                if (index >= 0) needItems[index] = saved
+            }
+            saveData(); showPage("needs"); toast(if (existing == null) "به لیست اقلام موردنیاز اضافه شد" else "قلم موردنیاز ویرایش شد")
+        }
+    }
+
     private fun productDialog() {
         val box = formBox(); val name = input("نام کالا"); val unit = Spinner(this).apply { adapter = adapter(listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")) }
         box.addView(name); box.addView(unit)
@@ -1056,6 +1156,7 @@ class MainActivity : Activity() {
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived).put("costPrice", it.costPrice) }
         putArray("otherExpenses", otherExpenses) { JSONObject().put("id", it.id).put("title", it.title).put("amount", it.amount).put("date", it.date).put("note", it.note) }
+        putArray("needItems", needItems) { JSONObject().put("id", it.id).put("name", it.name).put("quantity", it.quantity).put("unit", it.unit).put("note", it.note).put("priority", it.priority).put("sourceProductId", it.sourceProductId).put("done", it.done) }
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
 
@@ -1072,6 +1173,7 @@ class MainActivity : Activity() {
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L), o.optLong("costPrice", 0L))) }
             for (i in 0 until array("otherExpenses").length()) { val o = array("otherExpenses").getJSONObject(i); otherExpenses.add(OtherExpense(o.getLong("id"), o.optString("title"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
+            for (i in 0 until array("needItems").length()) { val o = array("needItems").getJSONObject(i); needItems.add(NeedItem(o.getLong("id"), o.optString("name"), o.optDouble("quantity", 0.0), o.optString("unit", "واحد"), o.optString("note"), o.optString("priority", "معمولی"), o.optLong("sourceProductId", 0L), o.optBoolean("done", false))) }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
 
