@@ -66,6 +66,8 @@ class MainActivity : Activity() {
     private val stockAdjustments = mutableListOf<StockAdjustment>()
     private val otherExpenses = mutableListOf<OtherExpense>()
     private val needItems = mutableListOf<NeedItem>()
+    // نام‌هایی که کاربر تایپ کرده، حتی اگر هنوز خرید یا کالای موجودی نداشته باشند.
+    private val productNameDrafts = mutableListOf<String>()
     private lateinit var root: LinearLayout
     private lateinit var content: LinearLayout
     private lateinit var nav: LinearLayout
@@ -194,19 +196,57 @@ class MainActivity : Activity() {
         }
         content.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         smallNote("تعداد کالاها: ${products.size} قلم  |  مجموع موجودی: ${qty(products.sumOf { stockOf(it.id) })} واحد\nتمام مبالغ به تومان هستند.")
-        section("موجودی کالاهای فروشگاه")
-        if (products.isEmpty()) empty("با ثبت اولین خرید، کالاها در این قسمت نمایش داده می‌شوند.")
-        products.forEach { p ->
-            val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
-            card(p.name, "${qty(stockOf(p.id))} ${p.unit}", if (last == null) "قیمت ثبت نشده" else "خرید: ${money(last.purchasePrice)} | فروش: ${money(last.salePrice)}")
-            val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            fun productButton(label: String, click: () -> Unit) {
-                val b = TextView(this).apply { text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN); setPadding(dp(8), dp(10), dp(8), dp(10)); background = rounded(Color.WHITE, 10, GOLD); setOnClickListener { click() } }
-                buttons.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), dp(8)) })
+        section("جستجوی کالا")
+        val search = input("نام کامل یا بخشی از نام کالا")
+        content.addView(search)
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(results)
+        fun refreshProductResults() {
+            results.removeAllViews()
+            val query = normalizeSearch(search.text.toString())
+            val matches = products.filter { query.isBlank() || normalizeSearch(it.name).contains(query) }
+            if (matches.isEmpty()) {
+                results.addView(text(if (query.isBlank()) "هنوز کالایی ثبت نشده است." else "کالایی با این نام پیدا نشد.", 16, 0xFF7B817C.toInt()))
+                return
             }
-            productButton("کاهش موجودی") { stockAdjustmentDialog(p.id) }
-            productButton("حذف کالا") { deleteProduct(p) }
-            content.addView(buttons)
+            matches.forEach { p -> results.addView(homeProductCard(p)) }
+        }
+        search.addTextChangedListener(simpleWatcher { refreshProductResults() })
+        refreshProductResults()
+    }
+
+    private fun homeProductCard(p: Product): LinearLayout {
+        val last = purchases.filter { it.productId == p.id }.maxByOrNull { it.id }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(10))
+            background = rounded(Color.WHITE, 15, 0xFFE8E2D6.toInt())
+        }
+        box.addView(text(p.name, 18, GREEN, true))
+        box.addView(text("موجودی فعلی: ${qty(stockOf(p.id))} ${p.unit}", 17, INK, true))
+        box.addView(text(
+            if (last == null) "قیمت خرید و فروش هنوز ثبت نشده است"
+            else "آخرین خرید: ${moneyDigits(last.purchasePrice)} تومان | قیمت فروش: ${moneyDigits(last.salePrice)} تومان",
+            14, 0xFF606960.toInt()
+        ))
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun productButton(label: String, click: () -> Unit) {
+            val b = TextView(this).apply {
+                text = label; gravity = Gravity.CENTER; textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD; setTextColor(GREEN)
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                background = rounded(CREAM, 9, GOLD)
+                setOnClickListener { click() }
+            }
+            buttons.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(3), dp(6), dp(3), 0)
+            })
+        }
+        productButton("کاهش موجودی") { stockAdjustmentDialog(p.id) }
+        productButton("حذف کالا") { deleteProduct(p) }
+        box.addView(buttons)
+        return box.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
         }
     }
 
@@ -372,20 +412,68 @@ class MainActivity : Activity() {
         smallNote("تمام خریدهای هر مشتری، حتی اگر در چند روز و چند نوبت انجام شده باشند، در یک حساب نمایش داده می‌شوند. با دریافت وجه، مبلغ به ترتیب از قدیمی‌ترین بدهی همان مشتری کم می‌شود.")
         action("＋ ثبت فروش نسیه جدید") { creditSaleDialog() }
         action("＋ دریافت وجه از مشتری") { customerPaymentDialog() }
-        section("حساب یکپارچه مشتریان")
-        val groups = creditSales.groupBy { customerKey(it.customer) }
-            .toList().sortedByDescending { (_, sales) -> sales.maxOfOrNull { it.id } ?: 0L }
-        if (groups.isEmpty()) empty("هنوز فروش نسیه‌ای ثبت نشده است.")
-        groups.forEach { (key, sales) ->
-            val customerName = sales.minByOrNull { it.id }?.customer?.trim().orEmpty()
-            val total = sales.sumOf { it.total }
-            val initialPaid = sales.sumOf { it.paidAtSale }
-            val receivedLater = sales.sumOf { sale -> customerPayments.filter { it.saleId == sale.id }.sumOf { it.amount } }
-            val balance = sales.sumOf { saleBalance(it.id) }
-            card(customerName, "مانده بدهی: ${money(balance)}", "تعداد خریدها: ${sales.size} مورد | جمع خریدها: ${money(total)} تومان\nدریافت هنگام خرید: ${money(initialPaid)} تومان | پرداخت‌های بعدی: ${money(receivedLater)} تومان")
-            action("مشاهده ریز حساب $customerName") { showCustomerAccount(key) }
-            if (balance > 0L) action("＋ دریافت وجه از $customerName") { customerPaymentDialog(key) }
+        section("جستجوی مشتری")
+        val customerSearch = input("نام کامل یا بخشی از نام مشتری")
+        content.addView(customerSearch)
+        val customerResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(customerResults)
+        fun refreshCustomerResults() {
+            customerResults.removeAllViews()
+            val query = normalizeSearch(customerSearch.text.toString())
+            val groups = creditSales.groupBy { customerKey(it.customer) }
+                .toList()
+                .filter { (_, sales) -> query.isBlank() || sales.any { normalizeSearch(it.customer).contains(query) } }
+                // ابتدا مشتری با بیشترین مانده بدهی نمایش داده می‌شود.
+                .sortedWith(
+                    compareByDescending<Pair<String, List<CreditSale>>> { (_, sales) ->
+                        sales.sumOf { saleBalance(it.id) }
+                    }.thenByDescending { (_, sales) -> sales.maxOfOrNull { it.id } ?: 0L }
+                )
+            if (groups.isEmpty()) {
+                customerResults.addView(text(
+                    if (query.isBlank()) "هنوز فروش نسیه‌ای ثبت نشده است." else "مشتری‌ای با این نام پیدا نشد.",
+                    16, 0xFF7B817C.toInt()
+                ))
+                return
+            }
+            groups.forEach { (key, sales) ->
+                val customerName = sales.minByOrNull { it.id }?.customer?.trim().orEmpty()
+                val total = sales.sumOf { it.total }
+                val initialPaid = sales.sumOf { it.paidAtSale }
+                val receivedLater = sales.sumOf { sale -> customerPayments.filter { it.saleId == sale.id }.sumOf { it.amount } }
+                val balance = sales.sumOf { saleBalance(it.id) }
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(11), dp(14), dp(10))
+                    background = rounded(Color.WHITE, 15, 0xFFE8E2D6.toInt())
+                }
+                box.addView(text(customerName, 18, 0xFF6F786F.toInt(), true))
+                box.addView(text("مانده بدهی: ${money(balance)}", 20, GREEN, true))
+                box.addView(text(
+                    "تعداد خریدها: ${sales.size} مورد | جمع خریدها: ${money(total)} تومان\\n" +
+                    "دریافت هنگام خرید: ${money(initialPaid)} تومان | پرداخت‌های بعدی: ${money(receivedLater)} تومان",
+                    14, 0xFF606960.toInt()
+                ))
+                val detailButton = TextView(this).apply {
+                    text = "مشاهده ریز حساب"; gravity = Gravity.CENTER
+                    textSize = 15f; setTextColor(GREEN); setPadding(dp(8), dp(10), dp(8), dp(8))
+                    setOnClickListener { showCustomerAccount(key) }
+                }
+                box.addView(detailButton)
+                if (balance > 0L) {
+                    val payButton = TextView(this).apply {
+                        text = "＋ دریافت وجه"; gravity = Gravity.CENTER
+                        textSize = 15f; setTextColor(GREEN); setPadding(dp(8), dp(8), dp(8), dp(8))
+                        background = rounded(CREAM, 9, GOLD)
+                        setOnClickListener { customerPaymentDialog(key) }
+                    }
+                    box.addView(payButton)
+                }
+                customerResults.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
         }
+        customerSearch.addTextChangedListener(simpleWatcher { refreshCustomerResults() })
+        refreshCustomerResults()
     }
 
     private fun customerKey(name: String): String = name.trim()
@@ -548,7 +636,7 @@ class MainActivity : Activity() {
         cash.addTextChangedListener(simpleWatcher { cashWords.text = "به حروف: ${numberToPersianWords(parseMoney(cash.text.toString()))} تومان" })
         fun addLine(existing: Purchase? = null) {
             val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(Color.WHITE, 12, 0xFFE4DFD3.toInt()) }
-            val name = input("نام کالا").apply { existing?.let { setText(it.productName) } }
+            val name = productNameInput().apply { existing?.let { setText(it.productName, false) } }
             val unitOptions = listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")
             val unit = Spinner(this).apply {
                 adapter = adapter(unitOptions)
@@ -735,7 +823,7 @@ class MainActivity : Activity() {
 
     private fun needItemDialog(existing: NeedItem? = null) {
         val box = formBox()
-        val name = input("نام کالا").apply { setText(existing?.name.orEmpty()) }
+        val name = productNameInput().apply { setText(existing?.name.orEmpty(), false) }
         val quantity = input("مقدار موردنیاز (اختیاری)", decimal = true).apply {
             if (existing != null && existing.quantity > 0.0) setText(qty(existing.quantity))
         }
@@ -765,7 +853,7 @@ class MainActivity : Activity() {
     }
 
     private fun productDialog() {
-        val box = formBox(); val name = input("نام کالا"); val unit = Spinner(this).apply { adapter = adapter(listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")) }
+        val box = formBox(); val name = productNameInput(); val unit = Spinner(this).apply { adapter = adapter(listOf("کیلوگرم", "عدد", "بسته", "گرم", "لیتر")) }
         box.addView(name); box.addView(unit)
         showForm("افزودن کالا", box) {
             val n = name.text.toString().trim(); if (n.isBlank()) return@showForm invalid("نام کالا را وارد کنید")
@@ -1157,6 +1245,9 @@ class MainActivity : Activity() {
         putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived).put("costPrice", it.costPrice) }
         putArray("otherExpenses", otherExpenses) { JSONObject().put("id", it.id).put("title", it.title).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("needItems", needItems) { JSONObject().put("id", it.id).put("name", it.name).put("quantity", it.quantity).put("unit", it.unit).put("note", it.note).put("priority", it.priority).put("sourceProductId", it.sourceProductId).put("done", it.done) }
+        val draftArray = JSONArray()
+        productNameDrafts.forEach { draftArray.put(it) }
+        root.put("productNameDrafts", draftArray)
         prefs.edit().putString(DATA_KEY, root.toString()).apply()
     }
 
@@ -1174,6 +1265,11 @@ class MainActivity : Activity() {
             for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L), o.optLong("costPrice", 0L))) }
             for (i in 0 until array("otherExpenses").length()) { val o = array("otherExpenses").getJSONObject(i); otherExpenses.add(OtherExpense(o.getLong("id"), o.optString("title"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
             for (i in 0 until array("needItems").length()) { val o = array("needItems").getJSONObject(i); needItems.add(NeedItem(o.getLong("id"), o.optString("name"), o.optDouble("quantity", 0.0), o.optString("unit", "واحد"), o.optString("note"), o.optString("priority", "معمولی"), o.optLong("sourceProductId", 0L), o.optBoolean("done", false))) }
+            val drafts = array("productNameDrafts")
+            for (i in 0 until drafts.length()) {
+                val draft = drafts.optString(i).trim()
+                if (draft.isNotBlank() && productNameDrafts.none { normalizeSearch(it) == normalizeSearch(draft) }) productNameDrafts.add(draft)
+            }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
     }
 
@@ -1241,6 +1337,67 @@ class MainActivity : Activity() {
     }
     private fun invalid(message: String) { keepFormOpen = true; AlertDialog.Builder(this).setMessage(message).setPositiveButton("متوجه شدم", null).show() }
     private fun formBox() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+    // پیشنهاد نام کالا از نام‌های قبلی، کالاهای موجود، خریدها و اقلام موردنیاز.
+    // هر نام تایپ‌شده فوراً ذخیره می‌شود؛ حتی اگر فرم لغو شود.
+    private fun productNameInput(): AutoCompleteTextView = AutoCompleteTextView(this).apply {
+        hint = "نام کالا"
+        textSize = 19f
+        setTextColor(INK)
+        setHintTextColor(0xFF858B86.toInt())
+        gravity = Gravity.RIGHT
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        threshold = 1
+        val names = mutableListOf<String>()
+        val suggestionAdapter = ArrayAdapter<String>(
+            this@MainActivity, android.R.layout.simple_dropdown_item_1line, names
+        )
+        setAdapter(suggestionAdapter)
+        fun refreshSuggestions() {
+            names.clear()
+            val allNames = productNameDrafts + products.map { it.name } +
+                purchases.map { it.productName } + needItems.map { it.name }
+            allNames.filter { it.isNotBlank() }
+                .distinctBy { normalizeSearch(it) }
+                .forEach { names.add(it) }
+            suggestionAdapter.notifyDataSetChanged()
+        }
+        refreshSuggestions()
+        var draftBeingTyped: String? = null
+        addTextChangedListener(simpleWatcher {
+            val typed = text.toString().trim()
+            val previousDraft = draftBeingTyped
+            if (typed.isBlank()) {
+                if (previousDraft != null) {
+                    productNameDrafts.removeAll { normalizeSearch(it) == normalizeSearch(previousDraft) }
+                    draftBeingTyped = null
+                    saveData()
+                }
+            } else if (previousDraft != null) {
+                val draftIndex = productNameDrafts.indexOfFirst { normalizeSearch(it) == normalizeSearch(previousDraft) }
+                if (draftIndex >= 0) {
+                    productNameDrafts[draftIndex] = typed
+                    draftBeingTyped = typed
+                    saveData()
+                } else if (productNameDrafts.none { normalizeSearch(it) == normalizeSearch(typed) }) {
+                    productNameDrafts.add(typed)
+                    draftBeingTyped = typed
+                    saveData()
+                }
+            } else if (productNameDrafts.none { normalizeSearch(it) == normalizeSearch(typed) }) {
+                productNameDrafts.add(typed)
+                draftBeingTyped = typed
+                saveData()
+            }
+            refreshSuggestions()
+        })
+        setOnClickListener { if (suggestionAdapter.count > 0) showDropDown() }
+        layoutParams = LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) }
+    }
+
+    private fun normalizeSearch(value: String): String = value.trim()
+        .replace(Regex("\\s+"), " ")
+        .replace('ي', 'ی').replace('ك', 'ک').lowercase(Locale.ROOT)
+
     // پیشنهاد نام مشتریان ثبت‌شده قبلی هنگام تایپ در فروش نسیه
     private fun customerInput(hintText: String): AutoCompleteTextView = AutoCompleteTextView(this).apply {
         hint = hintText
