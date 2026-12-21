@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var nav: LinearLayout
     private var page = "home"
     private val createPdfRequest = 8821
+    private val restoreJsonRequest = 8822
     private var pendingPdfText = ""
     private var keepFormOpen = false
     private var supplierGridView = true
@@ -96,6 +97,36 @@ class MainActivity : Activity() {
                 contentResolver.openOutputStream(uri)?.use { writePdf(it, pendingPdfText) }
                 toast("گزارش PDF ذخیره شد")
             } catch (e: Exception) { toast("ذخیره PDF انجام نشد: ${e.message}") }
+        }
+        if (requestCode == restoreJsonRequest && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                val jsonText = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: throw IllegalStateException("خواندن فایل ممکن نشد")
+                val backupRoot = JSONObject(jsonText)
+                val restoredPrefs = backupRoot.optJSONObject("preferences")
+                    ?: throw IllegalArgumentException("این فایل، پشتیبان معتبر کریمه نیست")
+                val restoredData = restoredPrefs.optString(DATA_KEY, "")
+                if (restoredData.isBlank()) throw IllegalArgumentException("اطلاعات مالی در فایل پشتیبان پیدا نشد")
+                val parsed = JSONObject(restoredData)
+                if (!parsed.has("products") || !parsed.has("purchases") || !parsed.has("creditSales"))
+                    throw IllegalArgumentException("ساختار اطلاعات پشتیبان کامل نیست")
+                AlertDialog.Builder(this)
+                    .setTitle("تأیید بازیابی پشتیبان")
+                    .setMessage("با ادامه، اطلاعات فعلی برنامه با اطلاعات فایل پشتیبان جایگزین می‌شود. پیشنهاد می‌شود ابتدا از اطلاعات فعلی پشتیبان بگیرید. ادامه می‌دهید؟")
+                    .setNegativeButton("انصراف", null)
+                    .setPositiveButton("بازیابی") { _, _ ->
+                        try {
+                            prefs.edit().putString(DATA_KEY, restoredData).apply()
+                            recreate()
+                            toast("بازیابی اطلاعات با موفقیت انجام شد")
+                        } catch (e: Exception) {
+                            toast("بازیابی انجام نشد: ${e.message}")
+                        }
+                    }.show()
+            } catch (e: Exception) {
+                toast("فایل پشتیبان معتبر نیست: ${e.message}")
+            }
         }
         if (requestCode == 7412 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
@@ -172,6 +203,7 @@ class MainActivity : Activity() {
             "suppliers" -> suppliersPage()
             "inventory" -> inventoryPage()
             "credit" -> creditPage()
+            "customer_archive" -> customerArchivePage()
             "reports" -> reportsPage()
             "expenses" -> expensesPage()
             "needs" -> needsPage()
@@ -412,6 +444,7 @@ class MainActivity : Activity() {
         smallNote("تمام خریدهای هر مشتری، حتی اگر در چند روز و چند نوبت انجام شده باشند، در یک حساب نمایش داده می‌شوند. با دریافت وجه، مبلغ به ترتیب از قدیمی‌ترین بدهی همان مشتری کم می‌شود.")
         action("＋ ثبت فروش نسیه جدید") { creditSaleDialog() }
         action("＋ دریافت وجه از مشتری") { customerPaymentDialog() }
+        action("بایگانی مشتریان تسویه‌شده") { showPage("customer_archive") }
         section("جستجوی مشتری")
         val customerSearch = input("نام کامل یا بخشی از نام مشتری")
         content.addView(customerSearch)
@@ -422,6 +455,7 @@ class MainActivity : Activity() {
             val query = normalizeSearch(customerSearch.text.toString())
             val groups = creditSales.groupBy { customerKey(it.customer) }
                 .toList()
+                .filter { (_, sales) -> sales.sumOf { saleBalance(it.id) } > 0L }
                 .filter { (_, sales) -> query.isBlank() || sales.any { normalizeSearch(it.customer).contains(query) } }
                 // ابتدا مشتری با بیشترین مانده بدهی نمایش داده می‌شود.
                 .sortedWith(
@@ -474,6 +508,27 @@ class MainActivity : Activity() {
         }
         customerSearch.addTextChangedListener(simpleWatcher { refreshCustomerResults() })
         refreshCustomerResults()
+    }
+
+    private fun customerArchivePage() {
+        section("بایگانی مشتریان تسویه‌شده")
+        smallNote("سوابق خرید و پرداخت مشتریان حفظ می‌شود. اگر مشتری دوباره نسیه خرید کند، به فهرست بدهکاران فعال بازمی‌گردد.")
+        action("← بازگشت به طلب از مشتریان") { showPage("credit") }
+        val archived = creditSales.groupBy { customerKey(it.customer) }
+            .filter { (_, sales) -> sales.isNotEmpty() && sales.sumOf { saleBalance(it.id) } <= 0L }
+            .toList().sortedByDescending { (_, sales) -> sales.maxOfOrNull { it.id } ?: 0L }
+        if (archived.isEmpty()) {
+            empty("هنوز مشتری تسویه‌شده‌ای در بایگانی وجود ندارد.")
+            return
+        }
+        archived.forEach { (key, sales) ->
+            val name = sales.minByOrNull { it.id }?.customer?.trim().orEmpty()
+            val total = sales.sumOf { it.total }
+            val paid = sales.sumOf { it.paidAtSale } +
+                sales.sumOf { sale -> customerPayments.filter { it.saleId == sale.id }.sumOf { it.amount } }
+            card(name, "تسویه‌شده", "تعداد خریدها: ${sales.size} مورد | جمع خریدها: ${money(total)} تومان\\nمجموع پرداخت‌ها: ${money(paid)} تومان")
+            action("مشاهده سوابق $name") { showCustomerAccount(key) }
+        }
     }
 
     private fun customerKey(name: String): String = name.trim()
@@ -559,6 +614,13 @@ class MainActivity : Activity() {
         action("ایجاد پشتیبان فوری") {
             val ok = KarimehBackup.createBackup(this, false)
             toast(if (ok) "پشتیبان با موفقیت ساخته شد" else "ابتدا پوشه پشتیبان را انتخاب کنید")
+        }
+        action("بازیابی پشتیبان از فایل JSON") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+            }
+            startActivityForResult(intent, restoreJsonRequest)
         }
         section("خلاصه گزارش")
         card("نقدینگی", "${money(cashBalance())} تومان")
