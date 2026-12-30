@@ -41,6 +41,8 @@ private data class Purchase(
     val purchasePrice: Long, val salePrice: Long, val cashPaid: Long, val date: String, val invoiceId: Long = 0L
 ) { val total: Long get() = (qty * purchasePrice).toLong(); val debt: Long get() = total - cashPaid }
 private data class SupplierPayment(val id: Long, val supplierId: Long, val amount: Long, val date: String, val note: String)
+// اصلاح دستی مانده بدهی؛ مبلغ مثبت بدهی را زیاد و مبلغ منفی آن را کم می‌کند.
+private data class SupplierBalanceAdjustment(val id: Long, val supplierId: Long, val amount: Long, val date: String, val note: String)
 private data class CreditSale(
     val id: Long, val customer: String, val productId: Long, val productName: String,
     val qty: Double, val salePrice: Long, val paidAtSale: Long, val date: String,
@@ -61,6 +63,7 @@ class MainActivity : Activity() {
     private val products = mutableListOf<Product>()
     private val purchases = mutableListOf<Purchase>()
     private val supplierPayments = mutableListOf<SupplierPayment>()
+    private val supplierBalanceAdjustments = mutableListOf<SupplierBalanceAdjustment>()
     private val creditSales = mutableListOf<CreditSale>()
     private val customerPayments = mutableListOf<CustomerPayment>()
     private val stockAdjustments = mutableListOf<StockAdjustment>()
@@ -327,6 +330,13 @@ class MainActivity : Activity() {
             val name = suppliers.firstOrNull { it.id == pay.supplierId }?.name ?: "تأمین‌کننده حذف‌شده"
             card(name, "${money(pay.amount)} تومان", "${pay.date} ${pay.note}")
         }
+        section("سوابق اصلاح مانده بدهی")
+        if (supplierBalanceAdjustments.isEmpty()) empty("اصلاح مانده بدهی ثبت نشده است.")
+        supplierBalanceAdjustments.sortedByDescending { it.id }.take(20).forEach { adjustment ->
+            val name = suppliers.firstOrNull { it.id == adjustment.supplierId }?.name ?: "تأمین‌کننده حذف‌شده"
+            val kind = if (adjustment.amount > 0L) "افزایش بدهی" else "کاهش بدهی"
+            card(name, "$kind: ${moneyDigits(kotlin.math.abs(adjustment.amount))} تومان", "${adjustment.date} | ${adjustment.note}")
+        }
     }
 
     private fun supplierTile(s: Supplier, compact: Boolean): LinearLayout {
@@ -344,6 +354,7 @@ class MainActivity : Activity() {
             actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(5), dp(2), 0) })
         }
         small("ویرایش") { supplierDialog(s) }
+        small(if (compact) "اصلاح بدهی" else "ویرایش مانده بدهی") { editSupplierBalanceDialog(s) }
         small("حذف") { deleteSupplier(s) }
         small("تسویه کامل") { settleSupplierInOneTap(s) }
         box.addView(actions)
@@ -366,6 +377,28 @@ class MainActivity : Activity() {
             saveData()
             if (afterSave != null) afterSave(saved) else showPage("suppliers")
             toast(if (existing == null) "تأمین‌کننده اضافه شد" else "اطلاعات تأمین‌کننده ویرایش شد")
+        }
+    }
+
+    private fun editSupplierBalanceDialog(s: Supplier) {
+        val current = supplierBalance(s.id)
+        val box = formBox()
+        val currentLabel = text("مانده فعلی: ${moneyDigits(current)} تومان", 17, GREEN, true)
+        val amount = input("مانده بدهی صحیح به تومان", number = true).apply { setText(current.toString()) }
+        val date = input("تاریخ اصلاح (شمسی)").apply { setText(today()) }
+        val note = input("علت اصلاح مانده بدهی")
+        box.addView(currentLabel); box.addView(amount); box.addView(date); box.addView(note)
+        showForm("ویرایش مانده بدهی ${s.name}", box) {
+            val target = parseMoney(amount.text.toString())
+            if (target < 0L) return@showForm invalid("مانده بدهی نمی‌تواند منفی باشد")
+            val difference = target - current
+            if (difference == 0L) return@showForm invalid("مانده جدید با مانده فعلی برابر است؛ تغییری ثبت نشد")
+            val reason = note.text.toString().trim().ifBlank { "اصلاح دستی مانده بدهی" }
+            supplierBalanceAdjustments.add(
+                SupplierBalanceAdjustment(id(), s.id, difference, date.text.toString().trim(), reason)
+            )
+            saveData(); showPage("suppliers")
+            toast("مانده بدهی ${s.name} از ${money(current)} به ${money(target)} تومان اصلاح شد")
         }
     }
 
@@ -504,22 +537,40 @@ class MainActivity : Activity() {
         val sales = creditSales.filter { customerKey(it.customer) == key }.sortedBy { it.id }
         if (sales.isEmpty()) return toast("سابقه‌ای برای این مشتری پیدا نشد")
         val customerName = sales.first().customer.trim()
-        val details = buildString {
-            sales.forEachIndexed { index, sale ->
-                append("${index + 1}) ${sale.date} | ${sale.productName}\n")
-                append("مقدار: ${qty(sale.qty)} ${unitOf(sale.productId)} | قیمت واحد: ${money(sale.salePrice)} تومان\n")
-                append("مبلغ خرید: ${money(sale.total)} تومان | دریافت اولیه: ${money(sale.paidAtSale)} تومان\n")
-                val payments = customerPayments.filter { it.saleId == sale.id }.sortedBy { it.id }
-                payments.forEach { pay ->
-                    append("پرداخت: ${money(pay.amount)} تومان در ${pay.date}${if (pay.note.isBlank()) "" else " | ${pay.note}"}\n")
-                }
-                append("مانده این خرید: ${money(saleBalance(sale.id))} تومان\n")
-                if (sale.note.isNotBlank()) append("توضیح: ${sale.note}\n")
-                append("\n")
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        sales.forEach { sale ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(8))
+                background = rounded(Color.WHITE, 12, 0xFFE8E2D6.toInt())
             }
+            row.addView(text(sale.date, 13, 0xFF6F786F.toInt()))
+            row.addView(text(sale.productName, 17, GREEN, true))
+            row.addView(text("مقدار: ${qty(sale.qty)} ${unitOf(sale.productId)}", 15, INK))
+            row.addView(text("مبلغ خرید: ${money(sale.total)} تومان", 16, INK, true))
+            val edit = TextView(this).apply {
+                text = "✎ ویرایش این خرید"
+                gravity = Gravity.CENTER
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(GREEN)
+                setPadding(dp(8), dp(9), dp(8), dp(5))
+                setOnClickListener { editCreditSaleDialog(sale) }
+            }
+            row.addView(edit)
+            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(list)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(440))
         }
         AlertDialog.Builder(this).setTitle("سوابق خرید $customerName")
-            .setMessage(details)
+            .setView(scroll)
             .setPositiveButton("بستن", null)
             .setNeutralButton("دریافت وجه") { _, _ ->
                 val balance = sales.sumOf { saleBalance(it.id) }
@@ -1210,7 +1261,7 @@ class MainActivity : Activity() {
     }
 
     private fun cashBalance(): Long = capitals.sumOf { it.amount } - purchases.sumOf { it.cashPaid } - supplierPayments.sumOf { it.amount } + creditSales.sumOf { it.paidAtSale } + customerPayments.sumOf { it.amount } + stockAdjustments.sumOf { it.cashReceived } - otherExpenses.sumOf { it.amount }
-    private fun supplierBalance(supplierId: Long): Long = max(0L, purchases.filter { it.supplierId == supplierId }.sumOf { it.debt } - supplierPayments.filter { it.supplierId == supplierId }.sumOf { it.amount })
+    private fun supplierBalance(supplierId: Long): Long = max(0L, purchases.filter { it.supplierId == supplierId }.sumOf { it.debt } - supplierPayments.filter { it.supplierId == supplierId }.sumOf { it.amount } + supplierBalanceAdjustments.filter { it.supplierId == supplierId }.sumOf { it.amount })
     private fun totalSupplierDebt(): Long = suppliers.sumOf { supplierBalance(it.id) }
     private fun saleBalance(saleId: Long): Long { val s = creditSales.firstOrNull { it.id == saleId } ?: return 0; return max(0L, s.debt - customerPayments.filter { it.saleId == saleId }.sumOf { it.amount }) }
     private fun totalReceivable(): Long = creditSales.sumOf { saleBalance(it.id) }
@@ -1257,6 +1308,7 @@ class MainActivity : Activity() {
         putArray("products", products) { JSONObject().put("id", it.id).put("name", it.name).put("unit", it.unit) }
         putArray("purchases", purchases) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("supplierName", it.supplierName).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("purchasePrice", it.purchasePrice).put("salePrice", it.salePrice).put("cashPaid", it.cashPaid).put("date", it.date).put("invoiceId", it.invoiceId) }
         putArray("supplierPayments", supplierPayments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
+        putArray("supplierBalanceAdjustments", supplierBalanceAdjustments) { JSONObject().put("id", it.id).put("supplierId", it.supplierId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("creditSales", creditSales) { JSONObject().put("id", it.id).put("customer", it.customer).put("productId", it.productId).put("productName", it.productName).put("qty", it.qty).put("salePrice", it.salePrice).put("paidAtSale", it.paidAtSale).put("date", it.date).put("note", it.note).put("costPrice", it.costPrice) }
         putArray("customerPayments", customerPayments) { JSONObject().put("id", it.id).put("saleId", it.saleId).put("amount", it.amount).put("date", it.date).put("note", it.note) }
         putArray("stockAdjustments", stockAdjustments) { JSONObject().put("id", it.id).put("productId", it.productId).put("quantity", it.quantity).put("date", it.date).put("note", it.note).put("cashReceived", it.cashReceived).put("costPrice", it.costPrice) }
@@ -1277,6 +1329,7 @@ class MainActivity : Activity() {
             for (i in 0 until array("products").length()) { val o = array("products").getJSONObject(i); products.add(Product(o.getLong("id"), o.getString("name"), o.optString("unit", "کیلوگرم"))) }
             for (i in 0 until array("purchases").length()) { val o = array("purchases").getJSONObject(i); purchases.add(Purchase(o.getLong("id"), o.getLong("supplierId"), o.getString("supplierName"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("purchasePrice"), o.getLong("salePrice"), o.getLong("cashPaid"), o.getString("date"), o.optLong("invoiceId", o.getLong("id")))) }
             for (i in 0 until array("supplierPayments").length()) { val o = array("supplierPayments").getJSONObject(i); supplierPayments.add(SupplierPayment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
+            for (i in 0 until array("supplierBalanceAdjustments").length()) { val o = array("supplierBalanceAdjustments").getJSONObject(i); supplierBalanceAdjustments.add(SupplierBalanceAdjustment(o.getLong("id"), o.getLong("supplierId"), o.getLong("amount"), o.optString("date"), o.optString("note"))) }
             for (i in 0 until array("creditSales").length()) { val o = array("creditSales").getJSONObject(i); creditSales.add(CreditSale(o.getLong("id"), o.getString("customer"), o.getLong("productId"), o.getString("productName"), o.getDouble("qty"), o.getLong("salePrice"), o.getLong("paidAtSale"), o.getString("date"), o.optString("note", ""), o.optLong("costPrice", 0L))) }
             for (i in 0 until array("customerPayments").length()) { val o = array("customerPayments").getJSONObject(i); customerPayments.add(CustomerPayment(o.getLong("id"), o.getLong("saleId"), o.getLong("amount"), o.getString("date"), o.optString("note"))) }
             for (i in 0 until array("stockAdjustments").length()) { val o = array("stockAdjustments").getJSONObject(i); stockAdjustments.add(StockAdjustment(o.getLong("id"), o.getLong("productId"), o.getDouble("quantity"), o.optString("date"), o.optString("note"), o.optLong("cashReceived", 0L), o.optLong("costPrice", 0L))) }
@@ -1304,6 +1357,7 @@ class MainActivity : Activity() {
         otherExpenses.sortedBy { it.id }.forEach { append("${it.date} | ${it.title} | ${money(it.amount)} تومان | ${it.note}\n") }
         append("\nحساب تأمین‌کنندگان\n")
         suppliers.forEach { append("${it.name}: مانده ${money(supplierBalance(it.id))} تومان\n") }
+        if (supplierBalanceAdjustments.isNotEmpty()) { append("\nسوابق اصلاح مانده بدهی تأمین‌کنندگان\n"); supplierBalanceAdjustments.sortedBy { it.id }.forEach { a -> append("${a.date} | ${suppliers.firstOrNull { it.id == a.supplierId }?.name ?: "تأمین‌کننده"} | ${if (a.amount > 0L) "افزایش" else "کاهش"} ${money(kotlin.math.abs(a.amount))} تومان | ${a.note}\n") } }
         append("\nموجودی کالاها\n")
         products.forEach { p -> append("${p.name}: ${qty(stockOf(p.id))} ${p.unit}\n") }
         append("\nکاهش‌های دستی موجودی\n")
