@@ -110,6 +110,10 @@ class MainActivity : Activity() {
                 toast("پوشه پشتیبان انتخاب شد؛ پشتیبان‌گیری ماهانه فعال است")
             } catch (e: Exception) { toast("ذخیره دسترسی پوشه انجام نشد: ${e.message}") }
         }
+        if (requestCode == 7414 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            restoreBackupFromUri(uri)
+        }
     }
 
     private fun buildShell() {
@@ -328,29 +332,7 @@ class MainActivity : Activity() {
         if (supplierPayments.isEmpty()) empty("پرداختی ثبت نشده است.")
         supplierPayments.sortedByDescending { it.id }.take(20).forEach { pay ->
             val name = suppliers.firstOrNull { it.id == pay.supplierId }?.name ?: "تأمین‌کننده حذف‌شده"
-            val paymentCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(15), dp(12), dp(15), dp(12))
-                background = rounded(Color.WHITE, 17, 0xFFE8E2D6.toInt())
-            }
-            paymentCard.addView(text(name, 18, 0xFF6F786F.toInt(), true))
-            paymentCard.addView(text("${moneyDigits(pay.amount)} تومان", 21, GREEN, true))
-            paymentCard.addView(text("${pay.date}\n${pay.note}", 15, 0xFF606960.toInt()))
-            val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val edit = TextView(this).apply {
-                text = "✎ ویرایش پرداخت"; gravity = Gravity.CENTER; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(GREEN); setPadding(dp(8), dp(10), dp(8), dp(10)); background = rounded(CREAM, 9, GOLD)
-                setOnClickListener { editSupplierPaymentDialog(pay) }
-            }
-            val delete = TextView(this).apply {
-                text = "حذف پرداخت اشتباه"; gravity = Gravity.CENTER; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.RED); setPadding(dp(8), dp(10), dp(8), dp(10)); background = rounded(0xFFFFF3F1.toInt(), 9, 0xFFE5B8B2.toInt())
-                setOnClickListener { deleteSupplierPayment(pay) }
-            }
-            buttons.addView(edit, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(7), dp(3), 0) })
-            buttons.addView(delete, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(7), dp(3), 0) })
-            paymentCard.addView(buttons)
-            content.addView(paymentCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+            card(name, "${money(pay.amount)} تومان", "${pay.date} ${pay.note}")
         }
         section("سوابق اصلاح مانده بدهی")
         if (supplierBalanceAdjustments.isEmpty()) empty("اصلاح مانده بدهی ثبت نشده است.")
@@ -650,6 +632,13 @@ class MainActivity : Activity() {
             val ok = KarimehBackup.createBackup(this, false)
             toast(if (ok) "پشتیبان با موفقیت ساخته شد" else "ابتدا پوشه پشتیبان را انتخاب کنید")
         }
+        action("بازیابی اطلاعات از فایل پشتیبان") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+            }
+            startActivityForResult(intent, 7414)
+        }
         section("خلاصه گزارش")
         card("نقدینگی", "${money(cashBalance())} تومان")
         card("بدهی تأمین‌کنندگان", "${money(totalSupplierDebt())} تومان")
@@ -820,39 +809,6 @@ class MainActivity : Activity() {
         saveData()
         showPage("suppliers")
         toast("بدهی ${supplier.name} به مبلغ ${money(balance)} تومان به‌طور کامل تسویه شد")
-    }
-
-    private fun editSupplierPaymentDialog(payment: SupplierPayment) {
-        val box = formBox()
-        val date = input("تاریخ پرداخت (شمسی)").apply { setText(payment.date) }
-        val amount = input("مبلغ پرداخت به تومان", number = true).apply { setText(payment.amount.toString()) }
-        val note = input("توضیحات").apply { setText(payment.note) }
-        box.addView(text("تأمین‌کننده: ${suppliers.firstOrNull { it.id == payment.supplierId }?.name ?: "حذف‌شده"}", 16, INK, true))
-        box.addView(date); box.addView(amount); addLiveWords(box, amount); box.addView(note)
-        showForm("ویرایش پرداخت تأمین‌کننده", box) {
-            val newAmount = parseMoney(amount.text.toString())
-            val debtLimit = supplierBalance(payment.supplierId) + payment.amount
-            val availableCash = cashBalance() + payment.amount
-            if (newAmount <= 0L) return@showForm invalid("مبلغ پرداخت باید بیشتر از صفر باشد")
-            if (newAmount > debtLimit) return@showForm invalid("مبلغ از مانده بدهی قابل پرداخت (${money(debtLimit)}) بیشتر است")
-            if (newAmount > availableCash) return@showForm invalid("نقدینگی کافی نیست. موجودی قابل استفاده: ${money(availableCash)} تومان")
-            val index = supplierPayments.indexOfFirst { it.id == payment.id }
-            if (index >= 0) supplierPayments[index] = payment.copy(amount = newAmount, date = date.text.toString().trim(), note = note.text.toString().trim())
-            saveData(); showPage("suppliers"); toast("پرداخت ویرایش شد؛ موجودی نقد و مانده بدهی دوباره محاسبه شدند")
-        }
-    }
-
-    private fun deleteSupplierPayment(payment: SupplierPayment) {
-        val supplierName = suppliers.firstOrNull { it.id == payment.supplierId }?.name ?: "تأمین‌کننده"
-        AlertDialog.Builder(this)
-            .setTitle("حذف پرداخت ثبت‌شده")
-            .setMessage("پرداخت ${money(payment.amount)} تومان برای «$supplierName» حذف شود؟\n\nبا حذف این رکورد، موجودی نقد و مانده بدهی تأمین‌کننده خودکار بر اساس سوابق باقی‌مانده دوباره محاسبه می‌شوند. فقط وقتی حذف کن که این پرداخت واقعاً اشتباهی ثبت شده باشد.")
-            .setNegativeButton("انصراف", null)
-            .setPositiveButton("بله، حذف پرداخت") { _, _ ->
-                supplierPayments.removeAll { it.id == payment.id }
-                saveData(); showPage("suppliers")
-                toast("پرداخت حذف شد؛ مانده بدهی و موجودی نقد اصلاح شدند")
-            }.show()
     }
 
     private fun supplierPaymentDialog(prefill: Long? = null) {
@@ -1396,6 +1352,89 @@ class MainActivity : Activity() {
                 if (draft.isNotBlank() && productNameDrafts.none { normalizeSearch(it) == normalizeSearch(draft) }) productNameDrafts.add(draft)
             }
         } catch (_: Exception) { toast("بخشی از اطلاعات ذخیره‌شده قابل خواندن نبود") }
+    }
+
+    private fun restoreBackupFromUri(uri: Uri) {
+        try {
+            val backupText = contentResolver.openInputStream(uri)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: throw Exception("فایل قابل خواندن نیست")
+
+            val backup = JSONObject(backupText)
+            if (backup.optInt("backupVersion", -1) != 2) {
+                throw Exception("نسخه فایل پشتیبان پشتیبانی نمی‌شود")
+            }
+
+            val backupPreferences = backup.optJSONObject("preferences")
+                ?: throw Exception("بخش اطلاعات پشتیبان پیدا نشد")
+            val restoredData = backupPreferences.optString(DATA_KEY, "")
+            if (restoredData.isBlank()) {
+                throw Exception("اطلاعات مالی داخل فایل وجود ندارد")
+            }
+
+            val dataObject = JSONObject(restoredData)
+            val requiredArrays = listOf("capitals", "suppliers", "products", "purchases", "creditSales")
+            requiredArrays.forEach { key ->
+                if (dataObject.opt(key) !is JSONArray) {
+                    throw Exception("ساختار اطلاعات ناقص است: $key")
+                }
+            }
+
+            // تاریخ فقط برای نمایش است؛ محتویات مالی پیش از تأیید تغییر نمی‌کند.
+            val backupDate = backup.optString("createdAt", "نامشخص")
+            AlertDialog.Builder(this)
+                .setTitle("تأیید بازیابی اطلاعات")
+                .setMessage(
+                    "تاریخ فایل پشتیبان: $backupDate\n\n" +
+                    "اطلاعات مالی فعلی با اطلاعات این فایل جایگزین می‌شود.\n\n" +
+                    "ابتدا یک نسخه اضطراری از اطلاعات فعلی ذخیره خواهد شد.\n\n" +
+                    "آیا مطمئن هستی؟"
+                )
+                .setPositiveButton("بله، بازیابی شود") { _, _ ->
+                    performRestore(restoredData)
+                }
+                .setNegativeButton("انصراف", null)
+                .show()
+        } catch (e: Exception) {
+            toast("فایل پشتیبان معتبر نیست: ${e.message ?: "خطای ناشناخته"}")
+        }
+    }
+
+    private fun performRestore(restoredData: String) {
+        try {
+            // قبل از تغییر، کل اطلاعات فعلی برنامه در فایل خصوصی و مستقل ذخیره می‌شود.
+            val currentData = prefs.getString(DATA_KEY, "{}") ?: "{}"
+            val emergency = JSONObject()
+                .put("backupVersion", 1)
+                .put("createdAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+                .put("data", currentData)
+
+            openFileOutput("karimeh_before_restore.json", MODE_PRIVATE).use { output ->
+                output.write(emergency.toString(2).toByteArray(Charsets.UTF_8))
+                output.flush()
+            }
+
+            val saved = prefs.edit().putString(DATA_KEY, restoredData).commit()
+            if (!saved) throw Exception("ذخیره اطلاعات بازیابی‌شده ناموفق بود")
+
+            AlertDialog.Builder(this)
+                .setTitle("بازیابی موفق")
+                .setMessage(
+                    "اطلاعات با موفقیت بازیابی شد.\n\n" +
+                    "نسخه اضطراری اطلاعات قبلی نیز در حافظه خصوصی برنامه نگهداری شده است.\n\n" +
+                    "برای نمایش اطلاعات جدید، برنامه دوباره بارگذاری می‌شود."
+                )
+                .setCancelable(false)
+                .setPositiveButton("بارگذاری مجدد") { _, _ ->
+                    val restart = Intent(this, MainActivity::class.java)
+                    startActivity(restart)
+                    finish()
+                }
+                .show()
+        } catch (e: Exception) {
+            toast("بازیابی انجام نشد: ${e.message ?: "خطای ناشناخته"}")
+        }
     }
 
     private fun startPdfExport() {
