@@ -459,6 +459,8 @@ class MainActivity : Activity() {
             val query = normalizeSearch(customerSearch.text.toString())
             val groups = creditSales.groupBy { customerKey(it.customer) }
                 .toList()
+                // فقط مشتریانی که هنوز مانده بدهی دارند در فهرست فعال دیده شوند.
+                .filter { (_, sales) -> sales.sumOf { saleBalance(it.id) } > 0L }
                 .filter { (_, sales) -> query.isBlank() || sales.any { normalizeSearch(it.customer).contains(query) } }
                 .sortedByDescending { (_, sales) -> sales.sumOf { saleBalance(it.id) } }
             if (groups.isEmpty()) {
@@ -538,15 +540,26 @@ class MainActivity : Activity() {
     }
 
     private fun showCustomerPurchaseHistory(key: String) {
-        val sales = creditSales.filter { customerKey(it.customer) == key }.sortedBy { it.id }
-        if (sales.isEmpty()) return toast("سابقه‌ای برای این مشتری پیدا نشد")
-        val customerName = sales.first().customer.trim()
+        val allSales = creditSales.filter { customerKey(it.customer) == key }.sortedBy { it.id }
+        if (allSales.isEmpty()) return toast("سابقه‌ای برای این مشتری پیدا نشد")
+        val customerName = allSales.first().customer.trim()
+        // خریدهای تسویه‌شده در فهرست سوابق خرید نمایش داده نمی‌شوند.
+        val unpaidSales = allSales.filter { saleBalance(it.id) > 0L }
+        // پرداخت‌ها مستقل از وضعیت تسویه خرید، همگی در سابقه باقی می‌مانند.
+        val payments = customerPayments
+            .filter { payment -> allSales.any { it.id == payment.saleId } }
+            .sortedBy { it.id }
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        sales.forEach { sale ->
+
+        list.addView(text("خریدهای دارای مانده بدهی", 17, GREEN, true))
+        if (unpaidSales.isEmpty()) {
+            list.addView(text("در حال حاضر هیچ خریدِ تسویه‌نشده‌ای وجود ندارد.", 14, 0xFF6F786F.toInt()))
+        }
+        unpaidSales.forEach { sale ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(10), dp(12), dp(8))
@@ -555,7 +568,8 @@ class MainActivity : Activity() {
             row.addView(text(sale.date, 13, 0xFF6F786F.toInt()))
             row.addView(text(sale.productName, 17, GREEN, true))
             row.addView(text("مقدار: ${qty(sale.qty)} ${unitOf(sale.productId)}", 15, INK))
-            row.addView(text("مبلغ خرید: ${money(sale.total)} تومان", 16, INK, true))
+            row.addView(text("مبلغ خرید: ${money(sale.total)} تومان", 15, INK))
+            row.addView(text("مانده این خرید: ${money(saleBalance(sale.id))} تومان", 16, GREEN, true))
             val edit = TextView(this).apply {
                 text = "✎ ویرایش این خرید"
                 gravity = Gravity.CENTER
@@ -578,16 +592,37 @@ class MainActivity : Activity() {
             row.addView(delete)
             list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
+
+        list.addView(text("پرداخت‌های قبلی مشتری", 17, GREEN, true).apply {
+            setPadding(0, dp(12), 0, dp(6))
+        })
+        if (payments.isEmpty()) {
+            list.addView(text("پرداختی برای این مشتری ثبت نشده است.", 14, 0xFF6F786F.toInt()))
+        } else {
+            payments.forEach { payment ->
+                val relatedSale = allSales.firstOrNull { it.id == payment.saleId }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(9), dp(12), dp(8))
+                    background = rounded(CREAM, 10, GOLD)
+                }
+                row.addView(text("${payment.date}  •  پرداخت ${money(payment.amount)} تومان", 15, GREEN, true))
+                if (relatedSale != null) row.addView(text("بابت خرید: ${relatedSale.productName} (${relatedSale.date})", 13, INK))
+                if (payment.note.isNotBlank()) row.addView(text("توضیح: ${payment.note}", 13, 0xFF606960.toInt()))
+                list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+        }
+
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(list)
             layoutParams = LinearLayout.LayoutParams(-1, dp(440))
         }
-        AlertDialog.Builder(this).setTitle("سوابق خرید $customerName")
+        AlertDialog.Builder(this).setTitle("سوابق خرید و پرداخت $customerName")
             .setView(scroll)
             .setPositiveButton("بستن", null)
             .setNeutralButton("دریافت وجه") { _, _ ->
-                val balance = sales.sumOf { saleBalance(it.id) }
+                val balance = allSales.sumOf { saleBalance(it.id) }
                 if (balance > 0L) customerPaymentDialog(key)
                 else toast("این حساب تسویه شده است")
             }
