@@ -566,6 +566,16 @@ class MainActivity : Activity() {
                 setOnClickListener { editCreditSaleDialog(sale) }
             }
             row.addView(edit)
+            val delete = TextView(this).apply {
+                text = "حذف این خرید"
+                gravity = Gravity.CENTER
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.RED)
+                setPadding(dp(8), dp(7), dp(8), dp(8))
+                setOnClickListener { deleteCreditSale(sale) }
+            }
+            row.addView(delete)
             list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         val scroll = ScrollView(this).apply {
